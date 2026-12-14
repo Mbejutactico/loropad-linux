@@ -324,6 +324,8 @@ EN = {
     "Proyecto no oficial: no está afiliado a Sony, Microsoft ni Nintendo.":
         "Unofficial project: not affiliated with Sony, Microsoft or Nintendo.",
     "Prueba y calibración de mandos (segundo plano)": "Controller testing and calibration (background)",
+    "Si PadLab lo ocultó para el mando virtual, desconéctalo y vuelve a conectarlo.":
+        "If PadLab hid it for the virtual controller, unplug it and plug it back in.",
     "Acabado:": "Finish:", "Relieve": "Raised", "Plano": "Flat", "Plano técnico": "Blueprint", "Retro": "Retro",
     "Translúcido": "Translucent",
 }
@@ -503,6 +505,7 @@ class Pad:
         self.abs = {code: ai.value for code, ai in self.absinfo.items()}
         self.pressed = set()
         self.syn_times = deque(maxlen=2000)
+        self._rum_id = None
         self.listeners = []
         self.dirty = True
         self.notifier = QSocketNotifier(self.dev.fd, QSocketNotifier.Read)
@@ -633,11 +636,11 @@ class Pad:
             return
         try:
             if strong <= 0 and weak <= 0:
-                if getattr(self, "_rum_id", None) is not None:
+                if self._rum_id is not None:
                     self.dev.write(e.EV_FF, self._rum_id, 0)
                 return
             rum = ff.Rumble(strong_magnitude=int(strong), weak_magnitude=int(weak))
-            rid = getattr(self, "_rum_id", None)
+            rid = self._rum_id
             effect = ff.Effect(e.FF_RUMBLE, -1 if rid is None else rid, 0, ff.Trigger(0, 0),
                                ff.Replay(max(1, min(int(ms), 30000)), 0), ff.EffectType(ff_rumble_effect=rum))
             self._rum_id = self.dev.upload_effect(effect)
@@ -775,7 +778,10 @@ class VirtualXbox:
                     self.ui.end_erase(er)
                 elif ev.type == e.EV_FF and ev.code in self.effects:
                     s, w, ms = self.effects[ev.code]
-                    self.pad.set_rumble(s, w, ms) if ev.value > 0 else self.pad.set_rumble(0, 0, 0)
+                    if ev.value > 0:
+                        self.pad.set_rumble(s, w, ms)
+                    else:
+                        self.pad.set_rumble(0, 0, 0)
         except (BlockingIOError, OSError):
             pass
 
@@ -1739,7 +1745,7 @@ class Main(QMainWindow):
                 T("⚠ No tengo permiso para leer: <b>{names}</b>.<br>"
                   "Normalmente el sistema da acceso a los mandos automáticamente. Si no, agrega tu usuario "
                   "al grupo <i>input</i> con <code>sudo usermod -aG input $USER</code> y vuelve a iniciar sesión.",
-                  names=names))
+                  names=names) + "<br>" + T("Si PadLab lo ocultó para el mando virtual, desconéctalo y vuelve a conectarlo."))
             self.banner.show()
         else:
             self.banner.hide()
@@ -1967,7 +1973,10 @@ class Main(QMainWindow):
 
     def _tray_clicked(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            self.hide() if self.isVisible() and not self.isMinimized() else self.show_window()
+            if self.isVisible() and not self.isMinimized():
+                self.hide()
+            else:
+                self.show_window()
 
     def show_window(self):
         self.showNormal()
@@ -2011,6 +2020,8 @@ class Main(QMainWindow):
         for vx in list(self.virtuals.values()):
             vx.close()
         self.virtuals.clear()
+        if self.hidden:
+            self._restore_real([pd for pd in self.pads.values() if pd.path in self.hidden], warn=False)
         if getattr(self, "server", None):
             self.server.close()
         if getattr(self, "tray", None):
@@ -2085,7 +2096,8 @@ class Main(QMainWindow):
         key = self.cb_theme.currentData()
         self.settings.setValue("theme", key)
         apply_theme(key)
-        self._fill_test_tab() if self.current else None
+        if self.current:
+            self._fill_test_tab()
 
     def _autostart_changed(self, on):
         if on:
@@ -2249,7 +2261,7 @@ class Main(QMainWindow):
 
     def _deactivate_virtual(self, pad, notify=True):
         self.virtuals.pop(pad.path).close()
-        if pad.path in self.hidden and notify:
+        if pad.path in self.hidden and not self._restore_real([pad], warn=False) and notify:
             QMessageBox.information(
                 self, APP_NAME, T("Mando virtual desactivado.\n\nEl mando real sigue oculto a los juegos: "
                                   "usa «Volver a mostrar el mando real» o desconéctalo y vuelve a conectarlo."))
@@ -2303,18 +2315,28 @@ class Main(QMainWindow):
                                                   "real (los juegos podrían ver dos mandos):") + f"\n{msg}")
 
     def _show_real(self):
-        pad = self.current
-        if not pad or pad.path not in self.hidden:
-            return
-        _, syss = self._real_nodes(pad)
+        if self.current:
+            self._restore_real([self.current])
+
+    def _restore_real(self, pads, warn=True):
+        """Devuelve a los juegos los mandos reales que PadLab ocultó (udev reaplica los permisos normales)."""
+        pads = [pd for pd in pads if pd.path in self.hidden]
+        if not pads:
+            return True
+        syss = []
+        for pd in pads:
+            syss += self._real_nodes(pd)[1]
         ok, msg = run_as_root({}, "udevadm trigger --action=change " + " ".join(shlex.quote(x) for x in syss))
         if ok:
-            self.hidden.pop(pad.path, None)
-        else:
+            for pd in pads:
+                self.hidden.pop(pd.path, None)
+        elif warn:
             QMessageBox.warning(self, APP_NAME, T("No se pudo volver a mostrar el mando real:") + f"\n{msg}\n\n"
                                 + T("También puedes desconectarlo y volver a conectarlo."))
-        self._fill_virtual_tab()
-        QTimer.singleShot(800, self._refresh_diag)
+        if not self.quitting:
+            self._fill_virtual_tab()
+            QTimer.singleShot(800, self._refresh_diag)
+        return ok
 
     def _enable_uinput(self):
         rule = ('# Creado por PadLab: permite al usuario de la sesión crear mandos virtuales\n'
