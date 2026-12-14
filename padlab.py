@@ -278,7 +278,7 @@ EN = {
     "🎮 Mando Xbox virtual de PadLab (lo que ven los juegos)": "🎮 PadLab virtual Xbox controller (what games see)",
     "🔒 Mando real oculto a los juegos (se usa el virtual)": "🔒 Real controller hidden from games (the virtual one is used)",
     "⚠ Se hace pasar por mando (los juegos pueden confundirse)": "⚠ Pretends to be a controller (games may get confused)",
-    "✔ No es un mando; ya está oculto a los juegos": "✔ Not a controller; already hidden from games",
+    "✔ Oculto a los juegos (por una regla del sistema)": "✔ Hidden from games (by a system rule)",
     "🎮 Mando": "🎮 Controller", "Joystick / otro control": "Joystick / other control", "Sin permiso": "No permission",
     "Selecciona primero un dispositivo de la lista.": "Select a device from the list first.",
     "“{name}” parece un mando real. ¿Seguro que quieres ocultarlo a los juegos?":
@@ -395,7 +395,7 @@ def describe_node(dev_path):
         is_joystick=is_joy, js=js_nodes,
         js_visible=[j for j in js_nodes if os.path.exists(f"/dev/input/{j}")],
         suspicious=is_joy and not pad_buttons and (kb_keys > 0 or not (sticks or hat)),
-        hidden=bool(js_nodes) and not is_joy and not pad_buttons,
+        hidden=bool(js_nodes) and not is_joy and (not pad_buttons or not os.access(dev_path, os.R_OK)),
         readable=os.access(dev_path, os.R_OK),
         vendor=sys_read(f"/sys/class/input/{ev}/device/id/vendor"),
         product=sys_read(f"/sys/class/input/{ev}/device/id/product"),
@@ -1825,7 +1825,7 @@ class Main(QMainWindow):
         h.addLayout(left, 3)
 
         right_w = QWidget()
-        right_w.setFixedWidth(400)          # ancho fijo: así el dibujo no cambia de tamaño al presionar
+        right_w.setFixedWidth(440)          # ancho fijo: así el dibujo no cambia de tamaño al presionar
         right = QVBoxLayout(right_w)
         right.setContentsMargins(0, 0, 0, 0)
         g1 = QGroupBox(T("Ejes"))
@@ -1836,7 +1836,7 @@ class Main(QMainWindow):
         self.tbl_axes.setEditTriggers(QAbstractItemView.NoEditTriggers)
         hdr = self.tbl_axes.horizontalHeader()
         hdr.setSectionResizeMode(QHeaderView.Fixed)
-        for col, width in enumerate((96, 136, 64)):
+        for col, width in enumerate((92, 128, 58)):
             hdr.resizeSection(col, width)
         hdr.setStretchLastSection(True)
         self.tbl_axes.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -2713,7 +2713,7 @@ class Main(QMainWindow):
             elif d["suspicious"]:
                 st = T("⚠ Se hace pasar por mando (los juegos pueden confundirse)")
             elif d["hidden"]:
-                st = T("✔ No es un mando; ya está oculto a los juegos")
+                st = T("✔ Oculto a los juegos (por una regla del sistema)")
             elif d["is_gamepad"]:
                 st = T("🎮 Mando")
             else:
