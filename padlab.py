@@ -1,0 +1,2844 @@
+#!/usr/bin/env python3
+"""
+PadLab — probar, calibrar y diagnosticar mandos de juego en Linux.
+Mandos genéricos, PlayStation, Xbox, Nintendo y cualquier otro que el kernel vea.
+
+Proyecto no oficial: no está afiliado a Sony, Microsoft ni Nintendo.
+"""
+import glob
+import json
+import math
+import os
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from collections import deque
+
+try:
+    import evdev
+    from evdev import ecodes as e
+    from evdev import ff
+except ImportError:  # pragma: no cover
+    print("Falta python-evdev. Instálalo (Arch: python-evdev · Debian/Ubuntu: python3-evdev).")
+    sys.exit(1)
+
+from PySide6.QtCore import (QLibraryInfo, QLocale, QPointF, QProcess, QRectF, QSettings, QSocketNotifier, Qt,
+                            QTimer, QTranslator)
+from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
+                           QPalette, QPen, QRadialGradient)
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import (
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
+    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMenu, QMessageBox,
+    QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget,
+    QSystemTrayIcon, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+)
+
+APP_NAME = "PadLab"
+APP_VERSION = "0.2.0"
+APP_URL = "https://github.com/Mbejutactico/padlab-linux"
+CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "padlab")
+CALIB_FILE = os.path.join(CONF_DIR, "calibration.json")
+MAPPINGS_FILE = os.path.join(CONF_DIR, "mappings.json")
+HWDB_FILE = "/etc/udev/hwdb.d/61-padlab-calibration.hwdb"
+HIDE_RULE_FMT = "/etc/udev/rules.d/61-padlab-hide-{}.rules"
+AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
+                              "autostart", "padlab.desktop")
+SERVER_NAME = f"padlab-{os.getuid()}"
+
+# ----------------------------------------------------------------------------------
+#  Datos de referencia
+# ----------------------------------------------------------------------------------
+VENDORS = {
+    0x045E: "Microsoft", 0x054C: "Sony", 0x057E: "Nintendo", 0x2DC8: "8BitDo",
+    0x28DE: "Valve", 0x046D: "Logitech", 0x0E6F: "PDP", 0x24C6: "PowerA",
+    0x20D6: "PowerA", 0x0F0D: "Hori", 0x1532: "Razer", 0x0738: "Mad Catz",
+    0x0079: "DragonRise (genérico)", 0x2563: "ShanWan (genérico)", 0x0810: "Genérico",
+    0x11C0: "Betop", 0x3537: "GameSir", 0x0955: "NVIDIA", 0x2F24: "Flydigi",
+}
+FAMILIES = {"auto": "Automático", "xbox": "Xbox", "playstation": "PlayStation",
+            "nintendo": "Nintendo", "generic": "Genérico"}
+
+LABELS = {
+    "xbox": dict(south="A", east="B", west="X", north="Y", tl="LB", tr="RB", tl2="LT", tr2="RT",
+                 select="View", start="Menu", mode="Guía", thumbl="LS", thumbr="RS"),
+    "playstation": dict(south="✕", east="○", west="□", north="△", tl="L1", tr="R1", tl2="L2",
+                        tr2="R2", select="Create", start="Options", mode="PS", thumbl="L3", thumbr="R3"),
+    "nintendo": dict(south="B", east="A", west="Y", north="X", tl="L", tr="R", tl2="ZL", tr2="ZR",
+                     select="−", start="+", mode="Home", thumbl="LS", thumbr="RS"),
+    "generic": dict(south="1", east="2", west="3", north="4", tl="L1", tr="R1", tl2="L2", tr2="R2",
+                    select="Select", start="Start", mode="Home", thumbl="L3", thumbr="R3"),
+}
+ROLE_CODES = dict(south=e.BTN_SOUTH, east=e.BTN_EAST, west=e.BTN_WEST, north=e.BTN_NORTH,
+                  tl=e.BTN_TL, tr=e.BTN_TR, tl2=e.BTN_TL2, tr2=e.BTN_TR2, select=e.BTN_SELECT,
+                  start=e.BTN_START, mode=e.BTN_MODE, thumbl=e.BTN_THUMBL, thumbr=e.BTN_THUMBR)
+CODE_ROLE = {v: k for k, v in ROLE_CODES.items()}
+
+GAMEPAD_BTN_RANGE = range(0x120, 0x140)        # BTN_JOYSTICK (0x120) … BTN_THUMBR (0x13e)
+DPAD_BTNS = (e.BTN_DPAD_UP, e.BTN_DPAD_DOWN, e.BTN_DPAD_LEFT, e.BTN_DPAD_RIGHT)
+INPUT_PROP_ACCELEROMETER = 6
+
+# Botones traseros / paletas (Linux 6.17+). Valores del kernel; python-evdev puede no conocerlos aún.
+BTN_GRIPL = getattr(e, "BTN_GRIPL", 0x224)
+BTN_GRIPR = getattr(e, "BTN_GRIPR", 0x225)
+BTN_GRIPL2 = getattr(e, "BTN_GRIPL2", 0x226)
+BTN_GRIPR2 = getattr(e, "BTN_GRIPR2", 0x227)
+GRIP_BTNS = (BTN_GRIPL, BTN_GRIPL2, BTN_GRIPR, BTN_GRIPR2)
+EXTRA_BTN_RANGE = range(0x2C0, 0x2E8)          # BTN_TRIGGER_HAPPY1…40: botones extra de algunos drivers
+ABS_PROFILE = getattr(e, "ABS_PROFILE", 0x21)
+EXTRA_NAMES = {BTN_GRIPL: "BTN_GRIPL", BTN_GRIPR: "BTN_GRIPR",
+               BTN_GRIPL2: "BTN_GRIPL2", BTN_GRIPR2: "BTN_GRIPR2"}
+REAR_LABELS = {  # nombres de las paletas según el estilo (arriba / abajo de cada lado)
+    "xbox": {BTN_GRIPL: "P3", BTN_GRIPL2: "P4", BTN_GRIPR: "P1", BTN_GRIPR2: "P2"},
+    "playstation": {BTN_GRIPL: "L4", BTN_GRIPL2: "L5", BTN_GRIPR: "R4", BTN_GRIPR2: "R5"},
+    "nintendo": {BTN_GRIPL: "GL", BTN_GRIPL2: "GL2", BTN_GRIPR: "GR", BTN_GRIPR2: "GR2"},
+    "generic": {BTN_GRIPL: "L4", BTN_GRIPL2: "L5", BTN_GRIPR: "R4", BTN_GRIPR2: "R5"},
+}
+
+AXIS_DESC = {e.ABS_X: "Stick izquierdo X", e.ABS_Y: "Stick izquierdo Y",
+             e.ABS_HAT0X: "Cruceta X", e.ABS_HAT0Y: "Cruceta Y",
+             e.ABS_GAS: "Acelerador", e.ABS_BRAKE: "Freno", ABS_PROFILE: "Perfil activo"}
+
+COL_WARN = QColor("#f67400")
+
+# ----------------------------------------------------------------------------------
+#  Idioma: los textos se escriben en español y T() los traduce al inglés si hace falta
+# ----------------------------------------------------------------------------------
+LANG = "es"
+
+
+def T(text, **kw):
+    s = EN.get(text, text) if LANG == "en" else text
+    return s.format(**kw) if kw else s
+
+
+def labels(family):
+    return {k: T(v) for k, v in LABELS[family].items()}
+
+
+# Traducciones al inglés (clave = texto original en español)
+EN = {
+    # --- generales / información
+    "No informada por el mando": "Not reported by the controller",
+    "No encontré pkexec (polkit); no puedo pedir permisos de administrador.":
+        "pkexec (polkit) was not found; cannot ask for administrator permissions.",
+    "Se canceló la autorización.": "Authorization was cancelled.",
+    "Error desconocido": "Unknown error",
+    "cargando": "charging", "descargando": "discharging", "llena": "full",
+    "Desconocido": "Unknown", "DragonRise (genérico)": "DragonRise (generic)", "ShanWan (genérico)": "ShanWan (generic)",
+    "Automático": "Automatic", "Genérico": "Generic",
+    "Oscuro": "Dark", "Claro": "Light", "Rojo": "Red", "Azul": "Blue", "Verde": "Green", "Morado": "Purple",
+    "Guía": "Guide", "Sí": "Yes", "No": "No", "otro": "other",
+    "prueba y calibración de mandos": "controller testing and calibration",
+    "<b>Mando:</b>": "<b>Controller:</b>", "Estilo del mando:": "Controller style:", "Color:": "Color:",
+    "⚠ No tengo permiso para leer: <b>{names}</b>.<br>Normalmente el sistema da acceso a los mandos automáticamente. "
+    "Si no, agrega tu usuario al grupo <i>input</i> con <code>sudo usermod -aG input $USER</code> y vuelve a iniciar sesión.":
+        "⚠ No permission to read: <b>{names}</b>.<br>The system normally grants access to controllers automatically. "
+        "If not, add your user to the <i>input</i> group with <code>sudo usermod -aG input $USER</code> and log in again.",
+    # --- dibujo
+    "panel táctil": "touchpad", "VISTA TRASERA": "BACK VIEW", "Perfil {n}": "Profile {n}",
+    "+{n} más en la lista": "+{n} more in the list",
+    # --- pestaña Prueba
+    "Prueba": "Test",
+    "Conecta un mando (cable, Bluetooth o dongle).\nAparecerá aquí automáticamente.":
+        "Connect a controller (cable, Bluetooth or dongle).\nIt will show up here automatically.",
+    "⚠ Este mando usa botones genéricos (modo D-input), sin un orden estándar: mira cuál se ilumina en la lista de "
+    "botones. Si tu mando tiene modo X-input (por ejemplo, manteniendo X al conectarlo), los botones se verán en el dibujo.":
+        "⚠ This controller uses generic buttons (D-input mode) with no standard order: check which one lights up in the "
+        "button list. If your controller has an X-input mode (e.g. holding X while plugging it in), the buttons will "
+        "show on the drawing.",
+    "Vibrar: motor fuerte": "Rumble: strong motor", "Motor débil": "Weak motor", "Ambos": "Both",
+    "Ejes": "Axes", "Eje": "Axis", "Función": "Function", "Valor": "Value", "Rango": "Range",
+    "Botones (se iluminan al presionarlos)": "Buttons (light up when pressed)", "Botones": "Buttons",
+    "Este mando (o su driver) no informa soporte de vibración.": "This controller (or its driver) reports no rumble support.",
+    "Captura": "Capture", "Paleta": "Paddle", "Botón": "Button",
+    "No se pudo vibrar el mando:": "Could not rumble the controller:",
+    "Frecuencia de reporte: ~{n} Hz": "Report rate: ~{n} Hz",
+    "Frecuencia de reporte: mueve un stick sin parar para medirla": "Report rate: keep moving a stick to measure it",
+    "Stick izquierdo X": "Left stick X", "Stick izquierdo Y": "Left stick Y",
+    "Stick derecho X": "Right stick X", "Stick derecho Y": "Right stick Y",
+    "Gatillo izquierdo": "Left trigger", "Gatillo derecho": "Right trigger",
+    "Cruceta X": "D-pad X", "Cruceta Y": "D-pad Y", "Acelerador": "Gas", "Freno": "Brake", "Perfil activo": "Active profile",
+    # --- Xbox virtual
+    "Xbox virtual": "Virtual Xbox",
+    "Convierte tu mando en un <b>mando de Xbox 360 virtual</b>, igual que hace Steam Input pero sin Steam. Los juegos "
+    "fuera de Steam, <b>Wine/Proton, Lutris, Heroic, Bottles y emuladores</b> lo ven como un mando de Xbox estándar. "
+    "La calibración y la zona muerta de PadLab se aplican, y la vibración de los juegos se reenvía a tu mando.":
+        "Turns your controller into a <b>virtual Xbox 360 controller</b>, just like Steam Input but without Steam. "
+        "Games outside Steam, <b>Wine/Proton, Lutris, Heroic, Bottles and emulators</b> see it as a standard Xbox "
+        "controller. PadLab's calibration and dead zone are applied, and game rumble is forwarded to your controller.",
+    "⚠ Tu sistema todavía no permite crear mandos virtuales (falta acceso a <i>/dev/uinput</i>).":
+        "⚠ Your system doesn't allow virtual controllers yet (no access to <i>/dev/uinput</i>).",
+    "Permitir (pide tu contraseña)…": "Allow (asks for your password)…",
+    "Ocultar el mando real a los juegos mientras está activo (recomendado: evita que vean dos mandos; pide tu contraseña)":
+        "Hide the real controller from games while active (recommended: avoids games seeing two controllers; "
+        "asks for your password)",
+    "Activar automáticamente cada vez que se conecte este mando": "Turn on automatically whenever this controller connects",
+    "Asignar botones…": "Map buttons…", "Restablecer asignación": "Reset mapping",
+    "Volver a mostrar el mando real…": "Show the real controller again…",
+    "⚠ Tu mando es genérico (modo D-input): usa <b>Asignar botones…</b> antes de activar, para decirle a PadLab qué "
+    "botón es cada uno.":
+        "⚠ Your controller is generic (D-input mode): use <b>Map buttons…</b> before turning it on, to tell PadLab "
+        "which button is which.",
+    "Botón del mando Xbox virtual": "Virtual Xbox controller button", "Botón de tu mando": "Your controller's button",
+    "PadLab sigue funcionando en segundo plano aunque cierres la ventana (ícono junto al reloj). Si usas Steam al mismo "
+    "tiempo, desactiva Steam Input para este mando para no tener controles duplicados. Los sensores de movimiento "
+    "(giroscopio) no se copian al mando virtual.":
+        "PadLab keeps running in the background even if you close the window (icon next to the clock). If you use "
+        "Steam at the same time, disable Steam Input for this controller to avoid duplicated controls. Motion sensors "
+        "(gyro) are not copied to the virtual controller.",
+    "🟢 <b>Mando Xbox virtual activo</b> — los juegos ven un mando de Xbox 360":
+        "🟢 <b>Virtual Xbox controller on</b> — games see an Xbox 360 controller",
+    " · mando real oculto": " · real controller hidden",
+    "⚪ Mando Xbox virtual desactivado": "⚪ Virtual Xbox controller off",
+    " · ⚠ el mando real sigue oculto": " · ⚠ the real controller is still hidden",
+    "Desactivar mando Xbox virtual": "Turn off virtual Xbox controller",
+    "Activar mando Xbox virtual": "Turn on virtual Xbox controller",
+    "Tu mando ya funciona en modo Xbox (X-input); el virtual solo hace falta si quieres usar la calibración de PadLab "
+    "o algún juego no lo detecta.":
+        "Your controller already works in Xbox mode (X-input); you only need the virtual one to use PadLab's "
+        "calibration or if a game doesn't detect it.",
+    "Gatillo analógico": "Analog trigger", "— sin asignar —": "— unassigned —",
+    "Mando virtual desactivado.\n\nEl mando real sigue oculto a los juegos: usa «Volver a mostrar el mando real» o "
+    "desconéctalo y vuelve a conectarlo.":
+        "Virtual controller turned off.\n\nThe real controller is still hidden from games: use “Show the real "
+        "controller again” or unplug it and plug it back in.",
+    "Para crear mandos virtuales hay que habilitar /dev/uinput una sola vez (pide tu contraseña). ¿Hacerlo ahora?":
+        "To create virtual controllers, /dev/uinput must be enabled once (asks for your password). Do it now?",
+    "No se pudo crear el mando virtual:": "Could not create the virtual controller:",
+    "El mando virtual está activo, pero no se pudo ocultar el mando real (los juegos podrían ver dos mandos):":
+        "The virtual controller is on, but the real controller could not be hidden (games may see two controllers):",
+    "No se pudo volver a mostrar el mando real:": "Could not show the real controller again:",
+    "También puedes desconectarlo y volver a conectarlo.": "You can also unplug it and plug it back in.",
+    "No se pudo habilitar uinput:": "Could not enable uinput:",
+    "Listo. Si sigue sin funcionar, cierra sesión y vuelve a entrar.":
+        "Done. If it still doesn't work, log out and log back in.",
+    "Mando Xbox virtual activado": "Virtual Xbox controller turned on",
+    "A (abajo)": "A (bottom)", "B (derecha)": "B (right)", "X (izquierda)": "X (left)", "Y (arriba)": "Y (top)",
+    "LB (hombro izq.)": "LB (left bumper)", "RB (hombro der.)": "RB (right bumper)",
+    "LT (gatillo izq.)": "LT (left trigger)", "RT (gatillo der.)": "RT (right trigger)",
+    "Back / Select": "Back / Select", "Guía / Home": "Guide / Home",
+    "Clic stick izquierdo": "Left stick click", "Clic stick derecho": "Right stick click",
+    # --- asistente
+    "asignar botones": "map buttons",
+    "Presiona en tu mando el botón que quieres usar para este botón de Xbox.\nLa cruceta y los sticks se copian solos.":
+        "Press the button on your controller you want to use for this Xbox button.\n"
+        "The d-pad and sticks are copied automatically.",
+    "Saltar (dejar sin asignar)": "Skip (leave unassigned)", "Cancelar": "Cancel",
+    "Paso {a} de {b}": "Step {a} of {b}", "Presiona:": "Press:",
+    # --- calibración
+    "Calibración": "Calibration",
+    "<b>1.</b> Suelta los sticks y mide el reposo: así se detecta la <i>deriva</i> (drift).<br><b>2.</b> Gira los dos "
+    "sticks en círculos completos, llegando a los bordes, para medir el recorrido.<br><b>3.</b> Ajusta la zona muerta "
+    "y aplica. <i>Aplicar</i> dura hasta que desconectes el mando; <i>Guardar permanente</i> lo deja para siempre "
+    "(pide tu contraseña).":
+        "<b>1.</b> Let go of the sticks and measure the rest position: this detects <i>drift</i>.<br><b>2.</b> Rotate "
+        "both sticks in full circles, reaching the edges, to measure their range.<br><b>3.</b> Adjust the dead zone "
+        "and apply. <i>Apply</i> lasts until you unplug the controller; <i>Save permanently</i> keeps it for good "
+        "(asks for your password).",
+    "1. Medir reposo (3 s)": "1. Measure rest (3 s)", "2. Medir recorrido (6 s)": "2. Measure range (6 s)",
+    "Mín. medido": "Measured min", "Máx. medido": "Measured max", "Reposo": "Rest", "Ruido": "Noise",
+    "Deriva": "Drift", "Zona muerta actual": "Current dead zone",
+    "Zona muerta stick izquierdo:": "Left stick dead zone:", "Stick derecho:": "Right stick:",
+    "Aplicar ahora": "Apply now", "Guardar permanente…": "Save permanently…",
+    "Restaurar valores originales…": "Restore original values…",
+    "La calibración la aplica el sistema (kernel/udev), así que la respetan los juegos nativos, Wine/Proton y los "
+    "emuladores. Steam Input usa su propia configuración.":
+        "Calibration is applied by the system (kernel/udev), so native games, Wine/Proton and emulators honor it. "
+        "Steam Input uses its own settings.",
+    "No toques los sticks…": "Don't touch the sticks…", "Gira los sticks en círculos completos…": "Rotate the sticks in full circles…",
+    "✔ Reposo medido. Zona muerta recomendada ajustada abajo.": "✔ Rest measured. Recommended dead zone set below.",
+    "✔ Recorrido medido.": "✔ Range measured.",
+    "✔ Calibración aplicada (hasta desconectar el mando).": "✔ Calibration applied (until you unplug the controller).",
+    "✔ Calibración guardada de forma permanente para este modelo de mando.":
+        "✔ Calibration saved permanently for this controller model.",
+    "No se pudo aplicar la calibración:": "Could not apply the calibration:",
+    "No se guardó de forma permanente:": "It was not saved permanently:",
+    "No se pudo quitar la calibración guardada:": "Could not remove the saved calibration:",
+    "Se quitó la calibración guardada.\nDesconecta y vuelve a conectar el mando para volver a los valores de fábrica.":
+        "The saved calibration was removed.\nUnplug and replug the controller to return to factory values.",
+    # --- información
+    "Información": "Information", "Nombre": "Name", "Tipo detectado": "Detected type", "Fabricante": "Vendor",
+    "Conexión": "Connection", "Driver": "Driver", "Nodo evdev": "evdev node", "Nodo joystick": "Joystick node",
+    "Vibración": "Rumble", "Batería": "Battery", "Calibración guardada": "Saved calibration",
+    "USB (cable o dongle)": "USB (cable or dongle)", "(mostrando estilo {x})": "(showing {x} style)",
+    "(modo X-input)": "(X-input mode)", "(modo D-input / HID genérico)": "(D-input mode / generic HID)",
+    # --- diagnóstico
+    "Diagnóstico": "Diagnostics",
+    "Dispositivos que el sistema trata como <b>mando de juegos</b>. A veces aparatos que no lo son (luces RGB de la "
+    "placa, teclados, ratones) se registran como joystick, y los juegos los toman como “mando 1” en lugar del tuyo.":
+        "Devices the system treats as a <b>game controller</b>. Sometimes things that aren't (motherboard RGB lights, "
+        "keyboards, mice) register as joysticks, and games take them as “controller 1” instead of yours.",
+    "Dispositivo": "Device", "Nodo": "Node", "Estado": "Status", "Lectura": "Readable",
+    "Actualizar": "Refresh", "Ocultar a los juegos el dispositivo seleccionado…": "Hide the selected device from games…",
+    "🎮 Mando Xbox virtual de PadLab (lo que ven los juegos)": "🎮 PadLab virtual Xbox controller (what games see)",
+    "🔒 Mando real oculto a los juegos (se usa el virtual)": "🔒 Real controller hidden from games (the virtual one is used)",
+    "⚠ Se hace pasar por mando (los juegos pueden confundirse)": "⚠ Pretends to be a controller (games may get confused)",
+    "✔ No es un mando; ya está oculto a los juegos": "✔ Not a controller; already hidden from games",
+    "🎮 Mando": "🎮 Controller", "Joystick / otro control": "Joystick / other control", "Sin permiso": "No permission",
+    "Selecciona primero un dispositivo de la lista.": "Select a device from the list first.",
+    "“{name}” parece un mando real. ¿Seguro que quieres ocultarlo a los juegos?":
+        "“{name}” looks like a real controller. Are you sure you want to hide it from games?",
+    "Se creará la regla <code>{dest}</code> para que “{name}” deje de verse como mando.<br><br>No afecta a su función "
+    "normal (por ejemplo, las luces RGB siguen funcionando).<br>Para deshacerlo, borra ese archivo. ¿Continuar?":
+        "The rule <code>{dest}</code> will be created so that “{name}” is no longer seen as a controller.<br><br>It "
+        "doesn't affect its normal function (e.g. RGB lights keep working).<br>To undo it, delete that file. Continue?",
+    "Listo. Si algún juego ya estaba abierto, reinícialo.": "Done. If a game was already open, restart it.",
+    "No se pudo crear la regla:": "Could not create the rule:",
+    # --- bandeja, ajustes
+    "Abrir PadLab": "Open PadLab", "Salir de PadLab": "Quit PadLab",
+    "Mando Xbox virtual: conecta un mando": "Virtual Xbox controller: connect a controller",
+    "{n} mando(s) conectado(s)": "{n} controller(s) connected", "sin mandos conectados": "no controllers connected",
+    "Xbox virtual activo": "virtual Xbox on", "Mando conectado": "Controller connected",
+    "PadLab sigue en segundo plano": "PadLab is still running in the background",
+    "Haz clic en el ícono junto al reloj para abrirlo, o clic derecho → Salir.":
+        "Click the icon next to the clock to open it, or right-click → Quit.",
+    "Ajustes": "Settings", "Idioma": "Language", "Tema": "Theme",
+    "Automático (idioma del sistema)": "Automatic (system language)",
+    "Sistema (como el escritorio)": "System (match the desktop)",
+    "Segundo plano": "Background",
+    "Al cerrar la ventana, seguir funcionando en segundo plano (ícono junto al reloj)":
+        "When closing the window, keep running in the background (icon next to the clock)",
+    "Iniciar PadLab al encender la PC (directo en segundo plano)": "Start PadLab when the computer starts (in the background)",
+    "Mostrar avisos (mando conectado, mando virtual activado)":
+        "Show notifications (controller connected, virtual controller turned on)",
+    "⚠ Tu escritorio no tiene bandeja del sistema: al cerrar la ventana, PadLab se cerrará.":
+        "⚠ Your desktop has no system tray: closing the window will quit PadLab.",
+    "El idioma cambia al reiniciar PadLab. ¿Reiniciar ahora?": "The language changes when PadLab restarts. Restart now?",
+    "Se desactivará el mando Xbox virtual durante el reinicio.": "The virtual Xbox controller will be turned off during the restart.",
+    "Probar, calibrar y diagnosticar mandos de juego en Linux.": "Test, calibrate and troubleshoot game controllers on Linux.",
+    "Proyecto no oficial: no está afiliado a Sony, Microsoft ni Nintendo.":
+        "Unofficial project: not affiliated with Sony, Microsoft or Nintendo.",
+    "Prueba y calibración de mandos (segundo plano)": "Controller testing and calibration (background)",
+    "Acabado:": "Finish:", "Relieve": "Raised", "Plano": "Flat", "Plano técnico": "Blueprint", "Retro": "Retro",
+    "Translúcido": "Translucent",
+}
+
+
+def code_name(etype, code):
+    if etype == e.EV_KEY and code in EXTRA_NAMES:
+        return EXTRA_NAMES[code]
+    table = {e.EV_KEY: {**e.KEY, **e.BTN}, e.EV_ABS: e.ABS}.get(etype, {})
+    n = table.get(code, f"0x{code:x}")
+    if isinstance(n, (list, tuple)):
+        prefer = [x for x in n if x.startswith(("BTN_SOUTH", "BTN_EAST", "BTN_NORTH", "BTN_WEST"))]
+        n = prefer[0] if prefer else n[0]
+    return n
+
+
+# ----------------------------------------------------------------------------------
+#  Lectura de sysfs / udev (sin abrir el dispositivo: no requiere permisos)
+# ----------------------------------------------------------------------------------
+LONG_BITS = struct.calcsize("l") * 8
+
+
+def sys_bits(event_name, kind):
+    """Bitmask de capacidades (key, abs, ff, ...) o propiedades del dispositivo."""
+    path = (f"/sys/class/input/{event_name}/device/properties" if kind == "props"
+            else f"/sys/class/input/{event_name}/device/capabilities/{kind}")
+    try:
+        words = open(path).read().split()
+    except OSError:
+        return 0
+    val = 0
+    for w in words:
+        val = (val << LONG_BITS) | int(w, 16)
+    return val
+
+
+def has_bit(mask, bit):
+    return bool((mask >> bit) & 1)
+
+
+def sys_read(path, default=""):
+    try:
+        return open(path).read().strip()
+    except OSError:
+        return default
+
+
+def udev_props(dev_path):
+    try:
+        rdev = os.stat(dev_path).st_rdev
+        data = open(f"/run/udev/data/c{os.major(rdev)}:{os.minor(rdev)}").read()
+    except OSError:
+        return {}
+    props = {}
+    for line in data.splitlines():
+        if line.startswith("E:") and "=" in line:
+            k, v = line[2:].split("=", 1)
+            props[k] = v
+    return props
+
+
+def describe_node(dev_path):
+    """Clasifica un /dev/input/eventN leyendo sysfs y udev."""
+    ev = os.path.basename(dev_path)
+    keys, absb = sys_bits(ev, "key"), sys_bits(ev, "abs")
+    props = sys_bits(ev, "props")
+    pad_buttons = any(has_bit(keys, b) for b in GAMEPAD_BTN_RANGE) or any(has_bit(keys, b) for b in DPAD_BTNS)
+    sticks = has_bit(absb, e.ABS_X) and has_bit(absb, e.ABS_Y)
+    hat = has_bit(absb, e.ABS_HAT0X)
+    kb_keys = sum(1 for b in range(1, 249) if has_bit(keys, b))
+    touch_only = has_bit(keys, e.BTN_TOUCH) and not has_bit(keys, e.BTN_SOUTH)
+    accel = has_bit(props, INPUT_PROP_ACCELEROMETER)
+    js_nodes = [os.path.basename(p) for p in glob.glob(f"/sys/class/input/{ev}/device/js*")]
+    udev = udev_props(dev_path)
+    is_joy = udev.get("ID_INPUT_JOYSTICK") == "1"
+    return dict(
+        path=dev_path, event=ev, name=sys_read(f"/sys/class/input/{ev}/device/name", ev),
+        is_gamepad=pad_buttons and (sticks or hat) and not accel and not touch_only,
+        is_joystick=is_joy, js=js_nodes,
+        js_visible=[j for j in js_nodes if os.path.exists(f"/dev/input/{j}")],
+        suspicious=is_joy and not pad_buttons and (kb_keys > 0 or not (sticks or hat)),
+        hidden=bool(js_nodes) and not is_joy and not pad_buttons,
+        readable=os.access(dev_path, os.R_OK),
+        vendor=sys_read(f"/sys/class/input/{ev}/device/id/vendor"),
+        product=sys_read(f"/sys/class/input/{ev}/device/id/product"),
+        is_virtual=sys_read(f"/sys/class/input/{ev}/device/phys") == "padlab-virtual",
+    )
+
+
+def hidraw_nodes(event_name):
+    """Nodos /dev/hidrawN del mismo mando (algunos programas leen el mando por ahí)."""
+    base = os.path.realpath(f"/sys/class/input/{event_name}/device/device")
+    return [f"/dev/{os.path.basename(p)}" for p in glob.glob(os.path.join(base, "hidraw", "hidraw*"))]
+
+
+def sys_driver(event_name):
+    p = os.path.realpath(f"/sys/class/input/{event_name}/device/device/driver")
+    return os.path.basename(p) if os.path.exists(p) else "—"
+
+
+def battery_info(event_name):
+    base = os.path.realpath(f"/sys/class/input/{event_name}/device")
+    for _ in range(4):
+        for ps in glob.glob(os.path.join(base, "power_supply", "*")):
+            cap = sys_read(os.path.join(ps, "capacity"))
+            status = sys_read(os.path.join(ps, "status"))
+            if cap or status:
+                estados = {"Charging": "cargando", "Discharging": "descargando", "Full": "llena"}
+                return f"{cap or '?'} %" + (f" ({T(estados.get(status, status.lower()))})" if status else "")
+        base = os.path.dirname(base)
+    return T("No informada por el mando")
+
+
+def detect_family(vid, name, driver):
+    n = name.lower()
+    if driver in ("xpad", "xpadneo", "microsoft") or "xbox" in n or "x-box" in n or vid == 0x045E:
+        return "xbox"
+    if driver in ("playstation", "sony") or vid == 0x054C or any(
+            k in n for k in ("dualsense", "dualshock", "playstation", "ps4", "ps5")):
+        return "playstation"
+    if driver == "nintendo" or vid == 0x057E or any(k in n for k in ("pro controller", "joy-con", "nintendo")):
+        return "nintendo"
+    return "generic"
+
+
+# ----------------------------------------------------------------------------------
+#  Permisos de administrador (solo para cambios permanentes)
+# ----------------------------------------------------------------------------------
+def run_as_root(files, after_cmd):
+    """Copia {destino: contenido} y ejecuta after_cmd con pkexec. Devuelve (ok, mensaje)."""
+    if not shutil.which("pkexec"):
+        return False, T("No encontré pkexec (polkit); no puedo pedir permisos de administrador.")
+    tmpdir = tempfile.mkdtemp(prefix="padlab-")
+    parts = []
+    for dest, content in files.items():
+        if content is None:
+            parts.append(f"rm -f {shlex.quote(dest)}")
+            continue
+        tmp = os.path.join(tmpdir, os.path.basename(dest))
+        with open(tmp, "w") as fh:
+            fh.write(content)
+        os.chmod(tmp, 0o644)
+        parts.append(f"install -D -m 644 {shlex.quote(tmp)} {shlex.quote(dest)}")
+    parts.append(after_cmd)
+    r = subprocess.run(["pkexec", "/bin/sh", "-c", " && ".join(parts)], capture_output=True, text=True)
+    shutil.rmtree(tmpdir, ignore_errors=True)
+    if r.returncode in (126, 127):
+        return False, T("Se canceló la autorización.")
+    if r.returncode != 0:
+        return False, (r.stderr or r.stdout or T("Error desconocido")).strip()
+    return True, ""
+
+
+# ----------------------------------------------------------------------------------
+#  Un mando abierto
+# ----------------------------------------------------------------------------------
+class Pad:
+    def __init__(self, info):
+        self.info = info
+        self.path = info["path"]
+        self.event = info["event"]
+        self.dev = evdev.InputDevice(self.path)
+        self.name = self.dev.name
+        self.vid, self.pid = self.dev.info.vendor, self.dev.info.product
+        self.bus = self.dev.info.bustype
+        self.driver = sys_driver(self.event)
+        self.auto_family = detect_family(self.vid, self.name, self.driver)
+        caps = self.dev.capabilities(absinfo=True)
+        self.keys = sorted(caps.get(e.EV_KEY, []))
+        self.absinfo = {code: ai for code, ai in caps.get(e.EV_ABS, [])}
+        self.original_absinfo = dict(self.absinfo)
+        self.can_rumble = e.FF_RUMBLE in self.dev.capabilities().get(e.EV_FF, [])
+        self.abs = {code: ai.value for code, ai in self.absinfo.items()}
+        self.pressed = set()
+        self.syn_times = deque(maxlen=2000)
+        self.listeners = []
+        self.dirty = True
+        self.notifier = QSocketNotifier(self.dev.fd, QSocketNotifier.Read)
+        self.notifier.activated.connect(self._read)
+        self.disconnected = False
+        self._map_axes()
+
+    # --- ejes según el tipo de mando ---
+    def _map_axes(self):
+        a = self.absinfo
+        self.left = (e.ABS_X, e.ABS_Y) if e.ABS_X in a and e.ABS_Y in a else None
+        if e.ABS_RX in a and e.ABS_RY in a:
+            self.right = (e.ABS_RX, e.ABS_RY)
+            self.triggers = (e.ABS_Z if e.ABS_Z in a else None, e.ABS_RZ if e.ABS_RZ in a else None)
+        elif e.ABS_Z in a and e.ABS_RZ in a:
+            self.right = (e.ABS_Z, e.ABS_RZ)
+            self.triggers = (e.ABS_BRAKE if e.ABS_BRAKE in a else None, e.ABS_GAS if e.ABS_GAS in a else None)
+        else:
+            self.right = None
+            self.triggers = (None, None)
+        self.hat = (e.ABS_HAT0X, e.ABS_HAT0Y) if e.ABS_HAT0X in a else None
+        self.standard_buttons = e.BTN_SOUTH in self.keys
+        self.axis_role = {}
+        if self.left:
+            self.axis_role.update({self.left[0]: "Stick izquierdo X", self.left[1]: "Stick izquierdo Y"})
+        if self.right:
+            self.axis_role.update({self.right[0]: "Stick derecho X", self.right[1]: "Stick derecho Y"})
+        if self.triggers[0] is not None:
+            self.axis_role[self.triggers[0]] = "Gatillo izquierdo"
+        if self.triggers[1] is not None:
+            self.axis_role[self.triggers[1]] = "Gatillo derecho"
+
+    def refresh_absinfo(self):
+        for code in list(self.absinfo):
+            try:
+                self.absinfo[code] = self.dev.absinfo(code)
+            except OSError:
+                pass
+        self.dirty = True
+
+    def _read(self):
+        try:
+            for ev in self.dev.read():
+                if ev.type == e.EV_ABS:
+                    self.abs[ev.code] = ev.value
+                elif ev.type == e.EV_KEY:
+                    (self.pressed.add if ev.value else self.pressed.discard)(ev.code)
+                elif ev.type == e.EV_SYN and ev.code == e.SYN_REPORT:
+                    self.syn_times.append(ev.timestamp())
+                    self.dirty = True
+                    for cb in self.listeners:
+                        cb(self)
+        except BlockingIOError:
+            pass
+        except OSError:
+            self.close()
+
+    def close(self):
+        self.disconnected = True
+        try:
+            self.notifier.setEnabled(False)
+            self.dev.close()
+        except Exception:
+            pass
+
+    # --- valores normalizados ---
+    def norm(self, code):
+        """-1..1 (sticks)."""
+        if code is None or code not in self.absinfo:
+            return 0.0
+        ai = self.absinfo[code]
+        half = (ai.max - ai.min) / 2 or 1
+        mid = (ai.max + ai.min) / 2
+        return max(-1.0, min(1.0, (self.abs.get(code, mid) - mid) / half))
+
+    def norm01(self, code):
+        """0..1 (gatillos)."""
+        if code is None or code not in self.absinfo:
+            return 0.0
+        ai = self.absinfo[code]
+        rng = (ai.max - ai.min) or 1
+        return max(0.0, min(1.0, (self.abs.get(code, ai.min) - ai.min) / rng))
+
+    def deadzone(self, code):
+        if code is None or code not in self.absinfo:
+            return 0.0
+        ai = self.absinfo[code]
+        half = (ai.max - ai.min) / 2 or 1
+        return min(1.0, ai.flat / half)
+
+    def dpad(self):
+        if self.hat:
+            return (self.abs.get(self.hat[0], 0), self.abs.get(self.hat[1], 0))
+        x = (e.BTN_DPAD_RIGHT in self.pressed) - (e.BTN_DPAD_LEFT in self.pressed)
+        y = (e.BTN_DPAD_DOWN in self.pressed) - (e.BTN_DPAD_UP in self.pressed)
+        return (x, y)
+
+    def report_rate(self):
+        if len(self.syn_times) < 5:
+            return None
+        now = self.syn_times[-1]
+        if time.time() - now > 0.5:
+            return None
+        recent = [t for t in self.syn_times if now - t <= 1.0]
+        if len(recent) < 5:
+            return None
+        span = recent[-1] - recent[0]
+        return (len(recent) - 1) / span if span > 0 else None
+
+    # --- vibración ---
+    def rumble(self, strong, weak, ms=900):
+        rum = ff.Rumble(strong_magnitude=int(strong * 0xFFFF), weak_magnitude=int(weak * 0xFFFF))
+        effect = ff.Effect(e.FF_RUMBLE, -1, 0, ff.Trigger(0, 0), ff.Replay(ms, 0),
+                           ff.EffectType(ff_rumble_effect=rum))
+        eid = self.dev.upload_effect(effect)
+        self.dev.write(e.EV_FF, eid, 1)
+        QTimer.singleShot(ms + 200, lambda: self._erase(eid))
+
+    def _erase(self, eid):
+        try:
+            self.dev.erase_effect(eid)
+        except OSError:
+            pass
+
+    def set_rumble(self, strong, weak, ms):
+        """Vibración continua reutilizando un solo efecto (para reenviar la de los juegos)."""
+        if not self.can_rumble:
+            return
+        try:
+            if strong <= 0 and weak <= 0:
+                if getattr(self, "_rum_id", None) is not None:
+                    self.dev.write(e.EV_FF, self._rum_id, 0)
+                return
+            rum = ff.Rumble(strong_magnitude=int(strong), weak_magnitude=int(weak))
+            rid = getattr(self, "_rum_id", None)
+            effect = ff.Effect(e.FF_RUMBLE, -1 if rid is None else rid, 0, ff.Trigger(0, 0),
+                               ff.Replay(max(1, min(int(ms), 30000)), 0), ff.EffectType(ff_rumble_effect=rum))
+            self._rum_id = self.dev.upload_effect(effect)
+            self.dev.write(e.EV_FF, self._rum_id, 1)
+        except OSError:
+            self._rum_id = None
+
+    @property
+    def key_id(self):
+        return f"{self.vid:04X}:{self.pid:04X}"
+
+
+# ----------------------------------------------------------------------------------
+#  Mando Xbox virtual (uinput)
+# ----------------------------------------------------------------------------------
+VIRTUAL_PHYS = "padlab-virtual"
+VIRTUAL_ROLES = ("south", "east", "west", "north", "tl", "tr", "tl2", "tr2",
+                 "select", "start", "mode", "thumbl", "thumbr")
+ROLE_TEXT = dict(south="A (abajo)", east="B (derecha)", west="X (izquierda)", north="Y (arriba)",
+                 tl="LB (hombro izq.)", tr="RB (hombro der.)", tl2="LT (gatillo izq.)",
+                 tr2="RT (gatillo der.)", select="Back / Select", start="Start", mode="Guía / Home",
+                 thumbl="Clic stick izquierdo", thumbr="Clic stick derecho")
+UINPUT_RULE = "/etc/udev/rules.d/61-padlab-uinput.rules"
+UINPUT_MODULE = "/etc/modules-load.d/padlab-uinput.conf"
+
+
+def uinput_ready():
+    return os.access("/dev/uinput", os.W_OK)
+
+
+def default_mapping(pad):
+    """Mapeo rol -> código. Mandos estándar: directo. Genéricos: una suposición (mejor usar el asistente)."""
+    if pad.standard_buttons:
+        return {r: ROLE_CODES[r] for r in VIRTUAL_ROLES if ROLE_CODES[r] in pad.keys}
+    generic = [c for c in pad.keys if c in GAMEPAD_BTN_RANGE]
+    order = ("south", "east", "west", "north", "tl", "tr", "tl2", "tr2", "select", "start", "thumbl", "thumbr", "mode")
+    return dict(zip(order, generic))
+
+
+class VirtualXbox:
+    """Crea un mando de Xbox 360 virtual que copia en tiempo real a un mando físico."""
+    STICK = evdev.AbsInfo(0, -32768, 32767, 16, 128, 0)
+    TRIG = evdev.AbsInfo(0, 0, 255, 0, 0, 0)
+    HAT = evdev.AbsInfo(0, -1, 1, 0, 0, 0)
+    KEYS = [ROLE_CODES[r] for r in VIRTUAL_ROLES if r not in ("tl2", "tr2")]
+
+    def __init__(self, pad, mapping, grab=True):
+        self.pad, self.map = pad, dict(mapping)
+        caps = {
+            e.EV_KEY: self.KEYS,
+            e.EV_ABS: [(e.ABS_X, self.STICK), (e.ABS_Y, self.STICK), (e.ABS_RX, self.STICK),
+                       (e.ABS_RY, self.STICK), (e.ABS_Z, self.TRIG), (e.ABS_RZ, self.TRIG),
+                       (e.ABS_HAT0X, self.HAT), (e.ABS_HAT0Y, self.HAT)],
+            e.EV_FF: [e.FF_RUMBLE],
+        }
+        # Mismo nombre e ID que un mando de Xbox 360 con cable: así lo reconocen juegos, Wine y emuladores.
+        self.ui = evdev.UInput(caps, name="Microsoft X-Box 360 pad", vendor=0x045E, product=0x028E,
+                               version=0x0110, bustype=e.BUS_USB, phys=VIRTUAL_PHYS, max_effects=16)
+        self.last = {}
+        self.effects = {}
+        self.grabbed = False
+        if grab:
+            try:
+                pad.dev.grab()          # el mando real deja de enviar eventos a otros programas
+                self.grabbed = True
+            except OSError:
+                pass
+        self.notifier = QSocketNotifier(self.ui.fd, QSocketNotifier.Read)
+        self.notifier.activated.connect(self._ff_events)
+        pad.listeners.append(self.on_report)
+        self.on_report(pad)
+
+    # --- entrada: mando real -> virtual ---
+    def _stick(self, axes):
+        if not axes:
+            return 0, 0
+        x, y = self.pad.norm(axes[0]), self.pad.norm(axes[1])
+        dz = max(self.pad.deadzone(axes[0]), 0.01)   # mínimo 1 %: los sticks de 8 bits no tienen centro exacto
+        m = (x * x + y * y) ** 0.5
+        if m <= dz or m == 0:
+            return 0, 0
+        k = min(1.0, (m - dz) / (1 - dz if dz < 1 else 1)) / m
+        return int(round(max(-1, min(1, x * k)) * 32767)), int(round(max(-1, min(1, y * k)) * 32767))
+
+    def _trigger(self, axis, role):
+        if axis is not None:
+            return int(round(self.pad.norm01(axis) * 255))
+        code = self.map.get(role)
+        return 255 if code is not None and code in self.pad.pressed else 0
+
+    def values(self):
+        pad = self.pad
+        out = {}
+        for r in VIRTUAL_ROLES:
+            if r in ("tl2", "tr2"):
+                continue
+            code = self.map.get(r)
+            out[(e.EV_KEY, ROLE_CODES[r])] = int(code is not None and code in pad.pressed)
+        lx, ly = self._stick(pad.left)
+        rx, ry = self._stick(pad.right)
+        hx, hy = pad.dpad()
+        out.update({(e.EV_ABS, e.ABS_X): lx, (e.EV_ABS, e.ABS_Y): ly,
+                    (e.EV_ABS, e.ABS_RX): rx, (e.EV_ABS, e.ABS_RY): ry,
+                    (e.EV_ABS, e.ABS_Z): self._trigger(pad.triggers[0], "tl2"),
+                    (e.EV_ABS, e.ABS_RZ): self._trigger(pad.triggers[1], "tr2"),
+                    (e.EV_ABS, e.ABS_HAT0X): int(hx), (e.EV_ABS, e.ABS_HAT0Y): int(hy)})
+        return out
+
+    def on_report(self, _pad):
+        changed = False
+        for (etype, code), val in self.values().items():
+            if self.last.get((etype, code)) != val:
+                self.ui.write(etype, code, val)
+                self.last[(etype, code)] = val
+                changed = True
+        if changed:
+            self.ui.syn()
+
+    # --- salida: vibración de los juegos -> mando real ---
+    def _ff_events(self):
+        try:
+            for ev in self.ui.read():
+                if ev.type == e.EV_UINPUT and ev.code == e.UI_FF_UPLOAD:
+                    up = self.ui.begin_upload(ev.value)
+                    eff = up.effect
+                    if eff.type == e.FF_RUMBLE:
+                        r = eff.u.ff_rumble_effect
+                        self.effects[eff.id] = (r.strong_magnitude, r.weak_magnitude, eff.ff_replay.length or 1000)
+                    up.retval = 0
+                    self.ui.end_upload(up)
+                elif ev.type == e.EV_UINPUT and ev.code == e.UI_FF_ERASE:
+                    er = self.ui.begin_erase(ev.value)
+                    self.effects.pop(er.effect_id, None)
+                    er.retval = 0
+                    self.ui.end_erase(er)
+                elif ev.type == e.EV_FF and ev.code in self.effects:
+                    s, w, ms = self.effects[ev.code]
+                    self.pad.set_rumble(s, w, ms) if ev.value > 0 else self.pad.set_rumble(0, 0, 0)
+        except (BlockingIOError, OSError):
+            pass
+
+    def close(self):
+        if self.on_report in self.pad.listeners:
+            self.pad.listeners.remove(self.on_report)
+        try:
+            self.notifier.setEnabled(False)
+        except Exception:
+            pass
+        if self.grabbed:
+            try:
+                self.pad.dev.ungrab()
+            except OSError:
+                pass
+        self.pad.set_rumble(0, 0, 0)
+        try:
+            self.ui.close()
+        except Exception:
+            pass
+
+
+# ----------------------------------------------------------------------------------
+#  Dibujo del mando
+# ----------------------------------------------------------------------------------
+# Colores del cuerpo (el usuario elige uno; "on" es el color de lo presionado)
+BODY_COLORS = {
+    "oscuro": dict(name="Oscuro", body="#2f333a", edge="#4b515b", part="#454a53", knob="#5b616b",
+                   text="#eceff4", dim="#9aa3ad", on="#3daee9", panel="#3a3f47"),
+    "claro": dict(name="Claro", body="#e8ebef", edge="#a9b1bb", part="#c9ced6", knob="#b3bac4",
+                  text="#262a30", dim="#6b737d", on="#2f8fd0", panel="#d6dae0"),
+    "rojo": dict(name="Rojo", body="#8c2a2a", edge="#b85454", part="#6b1f1f", knob="#a33e3e",
+                 text="#fbeaea", dim="#e0a9a9", on="#ffc94d", panel="#7a2525"),
+    "azul": dict(name="Azul", body="#1f4c86", edge="#4a76b0", part="#163a68", knob="#2f5e9c",
+                 text="#eaf2fc", dim="#a7c2e3", on="#ffb43c", panel="#1b4377"),
+    "verde": dict(name="Verde", body="#24614a", edge="#4f8c72", part="#1b4a38", knob="#2f7559",
+                  text="#e9f7f0", dim="#a3d1bd", on="#ffd166", panel="#205540"),
+    "morado": dict(name="Morado", body="#55358a", edge="#7f62b3", part="#41276c", knob="#6646a0",
+                   text="#f1ecfa", dim="#c3b3e2", on="#5ee0c8", panel="#4b2f7a"),
+}
+
+# Diseños propios inspirados en la DISTRIBUCIÓN de cada tipo de mando (no son copias de mandos reales).
+# Coordenadas sobre un lienzo de 620 x 380.
+LAYOUTS = {
+    "xbox": dict(  # sticks desplazados, botón guía arriba al centro
+        body=[("rrect", 80, 92, 460, 212, 84), ("ellipse", 66, 150, 170, 215), ("ellipse", 384, 150, 170, 215)],
+        lt=(110, 8, 110, 30), rt=(400, 8, 110, 30), lb=(105, 48, 125, 26), rb=(390, 48, 125, 26),
+        lstick=(165, 172), dpad=(238, 262), rstick=(382, 262), face=(455, 172), gap=35,
+        select=("pill", (255, 160, 46, 20)), start=("pill", (319, 160, 46, 20)), mode=((310, 120), 19),
+        capture=None, panel=None, badge=(230, 196, 160, 16)),
+    "playstation": dict(  # sticks simétricos abajo, panel central
+        body=[("rrect", 68, 90, 484, 222, 70), ("ellipse", 48, 140, 170, 236), ("ellipse", 402, 140, 170, 236)],
+        lt=(100, 8, 112, 30), rt=(408, 8, 112, 30), lb=(96, 48, 124, 24), rb=(400, 48, 124, 24),
+        lstick=(238, 262), dpad=(148, 160), rstick=(382, 262), face=(472, 160), gap=35,
+        select=("pill", (196, 102, 38, 16)), start=("pill", (386, 102, 38, 16)), mode=((310, 224), 13),
+        capture=None, panel=(240, 98, 140, 74), badge=(230, 180, 160, 16)),
+    "nintendo": dict(  # cuerpo más plano, − y + redondos, botón de captura
+        body=[("rrect", 76, 88, 468, 216, 72), ("ellipse", 72, 168, 150, 190), ("ellipse", 398, 168, 150, 190)],
+        lt=(112, 8, 108, 30), rt=(400, 8, 108, 30), lb=(108, 48, 118, 24), rb=(394, 48, 118, 24),
+        lstick=(165, 165), dpad=(236, 255), rstick=(384, 255), face=(455, 165), gap=34,
+        select=("circle", (262, 122), 12), start=("circle", (358, 122), 12), mode=((340, 176), 14),
+        capture=(266, 166, 20, 20), panel=None, badge=(230, 194, 160, 16)),
+    "generic": dict(  # clásico: cruceta y botones arriba, sticks abajo al centro
+        body=[("rrect", 72, 96, 476, 212, 75), ("ellipse", 64, 150, 150, 200), ("ellipse", 406, 150, 150, 200)],
+        lt=(112, 10, 108, 30), rt=(400, 10, 108, 30), lb=(108, 52, 118, 26), rb=(394, 52, 118, 26),
+        lstick=(246, 252), dpad=(162, 168), rstick=(374, 252), face=(458, 168), gap=34,
+        select=("pill", (260, 150, 46, 20)), start=("pill", (314, 150, 46, 20)), mode=((310, 196), 14),
+        capture=None, panel=None, badge=(230, 116, 160, 16)),
+}
+
+
+def build_shape(spec):
+    path = QPainterPath()
+    for kind, *a in spec:
+        part = QPainterPath()
+        if kind == "rrect":
+            part.addRoundedRect(QRectF(*a[:4]), a[4], a[4])
+        else:
+            part.addEllipse(QRectF(*a))
+        path = part if path.isEmpty() else path.united(part)
+    return path
+
+
+FINISHES = {"relieve": "Relieve", "plano": "Plano", "contorno": "Plano técnico",
+            "retro": "Retro", "translucido": "Translúcido"}
+
+
+def _alpha(color, a):
+    c = QColor(color)
+    c.setAlpha(a)
+    return c
+
+
+class PadView(QWidget):
+    W, BASE_H, REAR_H = 620, 380, 104
+    BLUE = QColor("#7fd4ff")            # líneas del plano técnico
+
+    @property
+    def H(self):
+        return self.BASE_H + (self.REAR_H if self._rear_parts() else 0)
+
+    def _rear_parts(self):
+        """Paletas, botones extra y perfil del mando conectado (vacío si no tiene)."""
+        pad = self.pad
+        if pad is None:
+            return {}
+        grips = [c for c in GRIP_BTNS if c in pad.keys]
+        extras = [c for c in pad.keys if c in EXTRA_BTN_RANGE]
+        profile = ABS_PROFILE in pad.absinfo
+        if not (grips or extras or profile):
+            return {}
+        return dict(grips=grips, extras=extras, profile=profile)
+
+    def __init__(self):
+        super().__init__()
+        self.pad = None
+        self.family = "generic"
+        self.colors = "oscuro"
+        self.finish = "relieve"
+        self._shapes = {k: build_shape(v["body"]) for k, v in LAYOUTS.items()}
+        self._shadow_cache = {}
+        self.setMinimumSize(420, 260)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+
+    def set_pad(self, pad, family):
+        self.pad, self.family = pad, family
+        self.update()
+
+    def set_colors(self, key):
+        self.colors = key if key in BODY_COLORS else "oscuro"
+        self.update()
+
+    def set_finish(self, key):
+        self.finish = key if key in FINISHES else "relieve"
+        self.update()
+
+    def _pressed(self, role):
+        return self.pad is not None and ROLE_CODES[role] in self.pad.pressed
+
+    # ------------------------------------------------------------------ dibujo
+    def paintEvent(self, _):
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform | QPainter.TextAntialiasing)
+        s = min(self.width() / self.W, self.height() / self.H)
+        p.translate((self.width() - self.W * s) / 2, (self.height() - self.H * s) / 2)
+        p.scale(s, s)
+        self.c = {k: QColor(v) for k, v in BODY_COLORS[self.colors].items() if k != "name"}
+        self._prepare_finish()
+        L = LAYOUTS[self.family]
+        lab = labels(self.family)
+        pad = self.pad
+        body = self._shapes[self.family]
+
+        if self.finish == "contorno":
+            self._blueprint_grid(p)
+
+        lt = rt = 0.0
+        if pad:
+            lt = pad.norm01(pad.triggers[0]) if pad.triggers[0] is not None else float(self._pressed("tl2"))
+            rt = pad.norm01(pad.triggers[1]) if pad.triggers[1] is not None else float(self._pressed("tr2"))
+        self._trigger(p, QRectF(*L["lt"]), lt, lab["tl2"])
+        self._trigger(p, QRectF(*L["rt"]), rt, lab["tr2"])
+        self._pill(p, QRectF(*L["lb"]), lab["tl"], self._pressed("tl"))
+        self._pill(p, QRectF(*L["rb"]), lab["tr"], self._pressed("tr"))
+
+        self._body(p, body, L)
+
+        if L["panel"]:
+            self._touchpad(p, QRectF(*L["panel"]))
+        if pad:
+            r = QRectF(*L["badge"])
+            self._font(p, 7, bold=True)
+            name = p.fontMetrics().elidedText(pad.name.upper(), Qt.ElideRight, int(r.width()))
+            p.setPen(self.t["badge"])
+            p.drawText(r, Qt.AlignCenter, name)
+
+        lx = ly = rx = ry = ldz = rdz = 0.0
+        if pad and pad.left:
+            lx, ly, ldz = pad.norm(pad.left[0]), pad.norm(pad.left[1]), pad.deadzone(pad.left[0])
+        if pad and pad.right:
+            rx, ry, rdz = pad.norm(pad.right[0]), pad.norm(pad.right[1]), pad.deadzone(pad.right[0])
+        self._stick(p, QPointF(*L["lstick"]), lx, ly, ldz, self._pressed("thumbl"), lab["thumbl"],
+                    enabled=pad is None or pad.left is not None)
+        self._stick(p, QPointF(*L["rstick"]), rx, ry, rdz, self._pressed("thumbr"), lab["thumbr"],
+                    enabled=pad is None or pad.right is not None)
+
+        dx, dy = pad.dpad() if pad else (0, 0)
+        self._dpad(p, QPointF(*L["dpad"]), dx, dy)
+
+        face, g = QPointF(*L["face"]), L["gap"]
+        std = pad is None or pad.standard_buttons
+        for role, off in (("north", (0, -g)), ("south", (0, g)), ("west", (-g, 0)), ("east", (g, 0))):
+            self._round(p, face + QPointF(*off), 17, lab[role] if std else "", self._pressed(role),
+                        symbol=self.family == "playstation", face=True)
+
+        for role in ("select", "start"):
+            kind, *geo = L[role]
+            if kind == "pill":
+                self._pill(p, QRectF(*geo[0]), lab[role], self._pressed(role), small=True)
+            else:
+                self._round(p, QPointF(*geo[0]), geo[1], lab[role], self._pressed(role), size=13)
+        (mx, my), mr = L["mode"]
+        self._round(p, QPointF(mx, my), mr, lab["mode"], self._pressed("mode"), size=7 if mr < 16 else 8,
+                    accent_ring=True)
+        if L["capture"]:
+            r = QRectF(*L["capture"])
+            on = pad is not None and e.BTN_Z in pad.pressed
+            self._key(p, r, 4, on)
+            p.setPen(Qt.NoPen)
+            p.setBrush(self.t["label"])
+            p.drawEllipse(r.center(), 3.5, 3.5)
+        rear = self._rear_parts()
+        if rear:
+            self._draw_rear(p, rear)
+        p.end()
+
+    # --------------------------------------------------------------- acabados
+    def _prepare_finish(self):
+        """Colores de cada acabado (self.t), derivados del color elegido."""
+        c, f = self.c, self.finish
+        accent = c["on"]
+        if f == "contorno":
+            self.t = dict(label=QColor("#bfe9ff"), badge=_alpha(self.BLUE, 150), key=QColor("#0e2236"),
+                          on=self.BLUE, dim=_alpha(self.BLUE, 110))
+        elif f == "retro":
+            stripe = c["body"] if self.colors not in ("oscuro", "claro") else QColor("#d8572a")
+            self.t = dict(label=QColor("#ffffff"), badge=QColor("#ffffff"), key=QColor("#3b3f46"),
+                          face=QColor("#6a5fd0"), stripe=stripe, on=QColor("#ffb43c"), dim=QColor("#8a8170"))
+        elif f == "translucido":
+            self.t = dict(label=QColor("#f4fbff"), badge=_alpha(QColor("#ffffff"), 170), key=QColor("#ffffff"),
+                          on=accent, dim=_alpha(QColor("#ffffff"), 150))
+        else:
+            self.t = dict(label=c["text"], badge=c["dim"], key=c["part"], on=accent, dim=c["dim"])
+
+    def _glass(self):
+        return self.c["body"] if self.colors not in ("oscuro", "claro") else QColor("#2fa39a")
+
+    def _soft_shadow(self, p, path, dy=10, alpha=120, key=None):
+        """Sombra difusa: el contorno se pinta en baja resolución y se amplía con suavizado."""
+        k = (key, dy, alpha)
+        if k not in self._shadow_cache:
+            br = path.boundingRect().adjusted(-24, -24, 24, 24)
+            sc = 0.12
+            img = QImage(max(1, int(br.width() * sc)), max(1, int(br.height() * sc)), QImage.Format_ARGB32_Premultiplied)
+            img.fill(Qt.transparent)
+            q = QPainter(img)
+            q.setRenderHint(QPainter.Antialiasing)
+            q.scale(sc, sc)
+            q.translate(-br.x(), -br.y())
+            q.fillPath(path, QColor(0, 0, 0, alpha))
+            q.end()
+            self._shadow_cache[k] = (img, br)
+        img, br = self._shadow_cache[k]
+        p.drawImage(br.translated(0, dy), img)
+
+    def _blueprint_grid(self, p):
+        r = QRectF(14, 2, self.W - 28, self.BASE_H - 4)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#0b1e31"))
+        p.drawRoundedRect(r, 14, 14)
+        p.save()
+        p.setClipRect(r.adjusted(1, 1, -1, -1))
+        for i, x in enumerate(range(int(r.left()), int(r.right()), 20)):
+            p.setPen(QPen(QColor("#1d4468") if i % 5 == 0 else QColor("#13304d"), 1))
+            p.drawLine(QPointF(x, r.top()), QPointF(x, r.bottom()))
+        for i, y in enumerate(range(int(r.top()), int(r.bottom()), 20)):
+            p.setPen(QPen(QColor("#1d4468") if i % 5 == 0 else QColor("#13304d"), 1))
+            p.drawLine(QPointF(r.left(), y), QPointF(r.right(), y))
+        p.restore()
+
+    def _glow_stroke(self, p, path, color, width=1.6):
+        for w, a in ((9, 26), (5, 55), (width, 255)):
+            p.setPen(QPen(_alpha(color, a), w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+            p.drawPath(path)
+
+    def _body(self, p, body, L):
+        c, f = self.c, self.finish
+        br = body.boundingRect()
+        if f == "plano":
+            p.setPen(QPen(c["edge"], 3))
+            p.setBrush(c["body"])
+            p.drawPath(body)
+            return
+        if f == "contorno":
+            p.setBrush(_alpha(self.BLUE, 14))
+            p.setPen(Qt.NoPen)
+            p.drawPath(body)
+            p.setBrush(Qt.NoBrush)
+            self._glow_stroke(p, body, self.BLUE, 1.8)
+            # líneas de cota
+            p.setPen(QPen(_alpha(self.BLUE, 120), 1, Qt.DashLine))
+            p.drawLine(QPointF(br.center().x(), br.top() - 6), QPointF(br.center().x(), br.bottom() + 6))
+            y = br.bottom() + 4
+            p.setPen(QPen(_alpha(self.BLUE, 150), 1))
+            p.drawLine(QPointF(br.left(), y), QPointF(br.right(), y))
+            for x in (br.left(), br.right()):
+                p.drawLine(QPointF(x, y - 5), QPointF(x, y + 5))
+            return
+
+        self._soft_shadow(p, body, dy=12, alpha=45 if f == "translucido" else 150, key=(self.family, "body", f))
+        if f == "relieve":
+            g = QLinearGradient(br.topLeft(), br.bottomLeft())
+            g.setColorAt(0.0, c["body"].lighter(150))
+            g.setColorAt(0.35, c["body"].lighter(112))
+            g.setColorAt(1.0, c["body"].darker(165))
+            p.setPen(QPen(c["body"].darker(190), 2))
+            p.setBrush(g)
+            p.drawPath(body)
+            # brillo del borde superior y textura de agarre
+            p.save()
+            p.setClipRect(QRectF(br.left(), br.top(), br.width(), br.height() * 0.42))
+            p.setPen(QPen(QColor(255, 255, 255, 60), 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(body.translated(0, 2))
+            p.restore()
+            p.save()
+            p.setClipPath(body)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 38))
+            for gx in (br.left() + 40, br.right() - 40):
+                for i in range(7):
+                    for j in range(4):
+                        p.drawEllipse(QPointF(gx + (j - 1.5) * 9 + (4 if i % 2 else 0), br.bottom() - 70 + i * 9), 1.6, 1.6)
+            p.restore()
+        elif f == "retro":
+            g = QLinearGradient(br.topLeft(), br.bottomLeft())
+            g.setColorAt(0, QColor("#f6f1e7"))
+            g.setColorAt(1, QColor("#d6cdbb"))
+            p.setPen(QPen(QColor("#b0a691"), 2))
+            p.setBrush(g)
+            p.drawPath(body)
+            p.save()
+            p.setClipPath(body)
+            by = QRectF(*L["badge"]).center().y()
+            band = QRectF(br.left(), by - 12, br.width(), 24)
+            sg = QLinearGradient(band.topLeft(), band.bottomLeft())
+            sg.setColorAt(0, self.t["stripe"].lighter(115))
+            sg.setColorAt(1, self.t["stripe"].darker(115))
+            p.fillRect(band, sg)
+            p.setPen(QPen(QColor(0, 0, 0, 50), 1.5))
+            p.drawLine(band.topLeft(), band.topRight())
+            p.drawLine(band.bottomLeft(), band.bottomRight())
+            p.restore()
+        elif f == "translucido":
+            base = self._glass()
+            g = QLinearGradient(br.topLeft(), br.bottomLeft())
+            g.setColorAt(0, _alpha(base.lighter(135), 175))
+            g.setColorAt(1, _alpha(base, 125))
+            p.setPen(QPen(_alpha(base.lighter(170), 210), 2))
+            p.setBrush(g)
+            p.drawPath(body)
+            self._pcb(p, body, L)
+            p.save()
+            p.setClipRect(QRectF(br.left(), br.top(), br.width(), br.height() * 0.35))
+            p.setPen(QPen(QColor(255, 255, 255, 90), 3))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(body.translated(0, 3))
+            p.restore()
+
+    def _pcb(self, p, body, L):
+        """Placa de circuito visible a través de la carcasa translúcida."""
+        lit = self.pad is not None and bool(self.pad.pressed)
+        p.save()
+        p.setClipPath(body)
+        board = QPainterPath()
+        board.addRoundedRect(QRectF(120, 110, 380, 150), 18, 18)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(8, 60, 45, 120))
+        p.drawPath(board)
+        trace = _alpha(QColor("#6ff0c4"), 255 if lit else 120)
+        pts = [L["lstick"], L["dpad"], L["rstick"], L["face"], L["mode"][0]]
+        chip = QPointF(310, 168)
+        p.setBrush(Qt.NoBrush)
+        for (x, y) in pts:
+            path = QPainterPath(chip)
+            path.lineTo(QPointF(x, chip.y()) if abs(x - chip.x()) > 30 else QPointF(chip.x(), y))
+            path.lineTo(QPointF(x, y))
+            if lit:
+                self._glow_stroke(p, path, QColor("#6ff0c4"), 1.4)
+            else:
+                p.setPen(QPen(trace, 1.4))
+                p.drawPath(path)
+        p.setPen(QPen(QColor(200, 200, 200, 120), 1))
+        p.setBrush(QColor(20, 24, 28, 230))
+        p.drawRoundedRect(QRectF(chip.x() - 26, chip.y() - 14, 52, 28), 3, 3)
+        p.setPen(QPen(QColor(200, 200, 200, 140), 1.5))
+        for i in range(6):
+            x = chip.x() - 21 + i * 8.4
+            p.drawLine(QPointF(x, chip.y() - 18), QPointF(x, chip.y() - 14))
+            p.drawLine(QPointF(x, chip.y() + 14), QPointF(x, chip.y() + 18))
+        for sx in (145, 475):
+            p.setPen(QPen(QColor(220, 220, 220, 170), 1.5))
+            p.setBrush(QColor(160, 165, 170, 140))
+            p.drawEllipse(QPointF(sx, 300), 6, 6)
+            p.drawLine(QPointF(sx - 3.5, 300), QPointF(sx + 3.5, 300))
+            p.drawLine(QPointF(sx, 296.5), QPointF(sx, 303.5))
+        p.restore()
+
+    def _touchpad(self, p, r):
+        f = self.finish
+        if f == "contorno":
+            path = QPainterPath()
+            path.addRoundedRect(r, 10, 10)
+            p.setBrush(Qt.NoBrush)
+            self._glow_stroke(p, path, self.BLUE, 1.2)
+        elif f == "plano":
+            p.setPen(QPen(self.c["edge"], 2))
+            p.setBrush(self.c["panel"])
+            p.drawRoundedRect(r, 10, 10)
+        else:
+            base = QColor("#e9e3d6") if f == "retro" else self.c["panel"]
+            g = QLinearGradient(r.topLeft(), r.bottomLeft())
+            g.setColorAt(0, base.darker(118) if f != "translucido" else _alpha(QColor("#ffffff"), 40))
+            g.setColorAt(1, base.lighter(112) if f != "translucido" else _alpha(QColor("#ffffff"), 15))
+            p.setPen(QPen(base.darker(150) if f != "translucido" else _alpha(QColor("#ffffff"), 120), 1.5))
+            p.setBrush(g)
+            p.drawRoundedRect(r, 10, 10)
+        p.setPen(self.t["dim"])
+        self._font(p, 8, bold=False)
+        p.drawText(r, Qt.AlignCenter, T("panel táctil"))
+
+    # ------------------------------------------------------------------ piezas
+    def _font(self, p, size, bold=True):
+        f = QFont(self.font().family(), size)
+        f.setBold(bold)
+        p.setFont(f)
+
+    def _text(self, p, r, text, size, color=None):
+        self._font(p, size)
+        if self.finish in ("relieve", "retro", "translucido"):
+            p.setPen(QColor(0, 0, 0, 110))
+            p.drawText(r.translated(0, 1), Qt.AlignCenter, text)
+        p.setPen(color or self.t["label"])
+        p.drawText(r, Qt.AlignCenter, text)
+
+    def _glow(self, p, center, radius, color):
+        g = QRadialGradient(center, radius)
+        g.setColorAt(0.0, _alpha(color, 150))
+        g.setColorAt(1.0, _alpha(color, 0))
+        p.setPen(Qt.NoPen)
+        p.setBrush(g)
+        p.drawEllipse(center, radius, radius)
+
+    def _key(self, p, r, radius, on, base=None):
+        """Tecla genérica (rectángulo redondeado) con el acabado actual."""
+        f, c = self.finish, self.c
+        path = QPainterPath()
+        path.addRoundedRect(r, radius, radius)
+        if f == "plano":
+            p.setPen(QPen(c["edge"], 2))
+            p.setBrush(c["on"] if on else c["part"])
+            p.drawPath(path)
+            return
+        if f == "contorno":
+            p.setBrush(_alpha(self.BLUE, 90) if on else Qt.NoBrush)
+            if on:
+                self._glow_stroke(p, path, self.BLUE, 1.4)
+            else:
+                p.setPen(QPen(_alpha(self.BLUE, 200), 1.3))
+                p.drawPath(path)
+            return
+        col = self.t["on"] if on else (base or (QColor("#3b3f46") if f == "retro" else c["part"]))
+        if f == "translucido" and not on:
+            gl = self._glass()
+            g = QLinearGradient(r.topLeft(), r.bottomLeft())
+            g.setColorAt(0, _alpha(gl.lighter(150), 200))
+            g.setColorAt(1, _alpha(gl, 150))
+            p.setPen(QPen(_alpha(gl.lighter(180), 230), 1.3))
+            p.setBrush(g)
+            p.drawPath(path)
+            return
+        if on:
+            p.setBrush(Qt.NoBrush)
+            for w, a in ((16, 22), (9, 45), (4, 80)):
+                p.setPen(QPen(_alpha(col, a), w, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.drawPath(path)
+        if not on:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 70))
+            p.drawPath(path.translated(0, 2.5))
+        g = QLinearGradient(r.topLeft(), r.bottomLeft())
+        g.setColorAt(0, col.darker(115) if on else col.lighter(150))
+        g.setColorAt(1, col.lighter(110) if on else col.darker(135))
+        p.setPen(QPen(col.darker(170), 1.2))
+        p.setBrush(g)
+        p.drawPath(path)
+
+    def _pill(self, p, r, text, on, small=False):
+        self._key(p, r, r.height() / 2, on)
+        self._text(p, r, text, 7 if r.height() < 18 else 8 if small else 10)
+
+    def _round(self, p, c, rad, text, on, size=13, symbol=False, face=False, accent_ring=False):
+        f = self.finish
+        if f == "plano":
+            p.setPen(QPen(self.c["edge"], 2))
+            p.setBrush(self.c["on"] if on else self.c["part"])
+            p.drawEllipse(c, rad, rad)
+        elif f == "contorno":
+            path = QPainterPath()
+            path.addEllipse(c, rad, rad)
+            p.setBrush(_alpha(self.BLUE, 90) if on else Qt.NoBrush)
+            if on:
+                self._glow_stroke(p, path, self.BLUE, 1.4)
+            else:
+                p.setPen(QPen(_alpha(self.BLUE, 210), 1.3))
+                p.drawPath(path)
+        else:
+            if f == "retro":
+                base = self.t["face"] if face else QColor("#3b3f46")
+            elif f == "translucido":
+                base = QColor(255, 255, 255)
+            else:
+                base = self.c["part"]
+            col = self.t["on"] if on else base
+            if on:
+                self._glow(p, c, rad * 1.9, col)
+            else:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(0, 0, 0, 80))
+                p.drawEllipse(c + QPointF(0, 2.5), rad, rad)
+            if f == "translucido" and not on:
+                gl = self._glass()
+                g = QRadialGradient(c + QPointF(-rad * 0.3, -rad * 0.4), rad * 1.5)
+                g.setColorAt(0, _alpha(gl.lighter(190), 235))
+                g.setColorAt(1, _alpha(gl.lighter(110), 170))
+                p.setPen(QPen(_alpha(gl.lighter(200), 240), 1.3))
+            else:
+                g = QRadialGradient(c + QPointF(-rad * 0.35, -rad * 0.45), rad * 1.6)
+                if on:
+                    g.setColorAt(0, col.darker(110))
+                    g.setColorAt(1, col.lighter(125))
+                else:
+                    g.setColorAt(0, col.lighter(165))
+                    g.setColorAt(0.55, col)
+                    g.setColorAt(1, col.darker(170))
+                p.setPen(QPen(col.darker(185), 1.2))
+            p.setBrush(g)
+            p.drawEllipse(c, rad, rad)
+            if f in ("retro", "translucido") or (f == "relieve" and not on):
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(255, 255, 255, 120 if f != "relieve" else 55))
+                p.drawEllipse(QRectF(c.x() - rad * 0.55, c.y() - rad * 0.78, rad * 0.9, rad * 0.5))
+            if accent_ring and f == "relieve":
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(_alpha(self.t["on"], 160), 1.5))
+                p.drawEllipse(c, rad + 2.5, rad + 2.5)
+        label_col = self.t["label"]
+        if f == "translucido" and not on:
+            label_col = QColor("#e9fbff")
+        self._text(p, QRectF(c.x() - rad, c.y() - rad, 2 * rad, 2 * rad), text, size + (2 if symbol else 0), label_col)
+
+    def _trigger(self, p, r, val, text):
+        f = self.finish
+        path = QPainterPath()
+        path.addRoundedRect(r, 9, 9)
+        self._key(p, r, 9, False)
+        if val > 0.01:
+            p.save()
+            p.setClipPath(path)
+            fill = QRectF(r.x(), r.y(), r.width() * val, r.height())
+            on = self.BLUE if f == "contorno" else self.t["on"]
+            g = QLinearGradient(fill.topLeft(), fill.bottomLeft())
+            g.setColorAt(0, on.lighter(125))
+            g.setColorAt(1, on.darker(120))
+            p.setPen(Qt.NoPen)
+            p.setBrush(g if f != "contorno" else _alpha(on, 120))
+            p.drawRect(fill)
+            p.restore()
+        self._text(p, r, f"{text}  {int(val * 100)} %", 9)
+
+    def _stick(self, p, c, x, y, dz, clicked, text, enabled=True):
+        R, f = 44, self.finish
+        moving = clicked or abs(x) > 0.02 or abs(y) > 0.02
+        # cavidad
+        if f == "plano":
+            p.setPen(QPen(self.c["edge"], 2))
+            p.setBrush(self.c["part"])
+            p.drawEllipse(c, R, R)
+        elif f == "contorno":
+            p.setBrush(Qt.NoBrush)
+            path = QPainterPath()
+            path.addEllipse(c, R, R)
+            self._glow_stroke(p, path, self.BLUE, 1.3)
+            p.setPen(QPen(_alpha(self.BLUE, 70), 1, Qt.DotLine))
+            p.drawEllipse(c, R * 0.66, R * 0.66)
+        else:
+            base = QColor("#2b2e33") if f == "retro" else (QColor(255, 255, 255) if f == "translucido" else self.c["part"])
+            g = QRadialGradient(c, R)
+            if f == "translucido":
+                g.setColorAt(0, QColor(255, 255, 255, 30))
+                g.setColorAt(1, QColor(255, 255, 255, 80))
+                p.setPen(QPen(QColor(255, 255, 255, 170), 1.3))
+            else:
+                g.setColorAt(0.0, base.darker(190))
+                g.setColorAt(0.8, base.darker(130))
+                g.setColorAt(1.0, base.lighter(115))
+                p.setPen(QPen(base.darker(200), 1.5))
+            p.setBrush(g)
+            p.drawEllipse(c, R, R)
+        if dz > 0.005:
+            p.setPen(QPen(COL_WARN, 1.5, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(c, R * dz, R * dz)
+        guide = _alpha(self.BLUE, 90) if f == "contorno" else _alpha(self.t["dim"], 110)
+        p.setPen(QPen(guide, 1))
+        p.drawLine(QPointF(c.x() - R + 6, c.y()), QPointF(c.x() + R - 6, c.y()))
+        p.drawLine(QPointF(c.x(), c.y() - R + 6), QPointF(c.x(), c.y() + R - 6))
+        if not enabled:
+            return
+        k = QPointF(c.x() + x * (R - 16), c.y() + y * (R - 16))
+        kr = 18
+        if f == "plano":
+            p.setPen(QPen(self.c["text"] if clicked else self.c["edge"], 2))
+            p.setBrush(self.c["on"] if moving else self.c["knob"])
+            p.drawEllipse(k, kr - 2, kr - 2)
+        elif f == "contorno":
+            path = QPainterPath()
+            path.addEllipse(k, kr - 2, kr - 2)
+            p.setBrush(_alpha(self.BLUE, 110 if moving else 30))
+            self._glow_stroke(p, path, self.BLUE, 1.5)
+            p.setPen(QPen(_alpha(self.BLUE, 200), 1))
+            p.drawLine(QPointF(k.x() - 5, k.y()), QPointF(k.x() + 5, k.y()))
+            p.drawLine(QPointF(k.x(), k.y() - 5), QPointF(k.x(), k.y() + 5))
+        else:
+            cap = QColor("#2f3237") if f in ("retro", "translucido") else self.c["knob"]
+            if moving:
+                self._glow(p, k, kr * 1.9, self.t["on"])
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 90))
+            p.drawEllipse(k + QPointF(x * 3, 4 + y * 3), kr, kr)
+            g = QRadialGradient(k + QPointF(-6, -7), kr * 1.7)
+            g.setColorAt(0, cap.lighter(175))
+            g.setColorAt(0.5, cap)
+            g.setColorAt(1, cap.darker(190))
+            p.setPen(QPen(self.t["on"] if moving else cap.darker(200), 2 if moving else 1.2))
+            p.setBrush(g)
+            p.drawEllipse(k, kr, kr)
+            # parte superior cóncava con textura de agarre
+            g2 = QRadialGradient(k + QPointF(3, 4), kr * 0.8)
+            g2.setColorAt(0, cap.darker(120))
+            g2.setColorAt(1, cap.lighter(130))
+            p.setPen(Qt.NoPen)
+            p.setBrush(g2)
+            p.drawEllipse(k, kr * 0.66, kr * 0.66)
+            p.setBrush(QColor(0, 0, 0, 70))
+            for i in range(14):
+                a = i * 3.14159 * 2 / 14
+                p.drawEllipse(QPointF(k.x() + (kr * 0.83) * math.cos(a), k.y() + (kr * 0.83) * math.sin(a)), 1.1, 1.1)
+        self._text(p, QRectF(k.x() - kr, k.y() - kr, 2 * kr, 2 * kr), text, 8)
+
+    def _dpad(self, p, c, dx, dy):
+        a, b, f = 15, 42, self.finish
+        cross = QPainterPath()
+        cross.addRoundedRect(QRectF(c.x() - a, c.y() - b, 2 * a, 2 * b), 5, 5)
+        h = QPainterPath()
+        h.addRoundedRect(QRectF(c.x() - b, c.y() - a, 2 * b, 2 * a), 5, 5)
+        cross = cross.united(h)
+        arms = {
+            "up": (QRectF(c.x() - a, c.y() - b, 2 * a, b - a), dy < 0),
+            "down": (QRectF(c.x() - a, c.y() + a, 2 * a, b - a), dy > 0),
+            "left": (QRectF(c.x() - b, c.y() - a, b - a, 2 * a), dx < 0),
+            "right": (QRectF(c.x() + a, c.y() - a, b - a, 2 * a), dx > 0),
+        }
+        if f == "plano":
+            for r, on in arms.values():
+                p.setPen(QPen(self.c["edge"], 2))
+                p.setBrush(self.c["on"] if on else self.c["part"])
+                p.drawRoundedRect(r, 4, 4)
+            p.setPen(Qt.NoPen)
+            p.setBrush(self.c["part"])
+            p.drawRect(QRectF(c.x() - a, c.y() - a, 2 * a, 2 * a))
+            return
+        if f == "contorno":
+            p.setBrush(Qt.NoBrush)
+            self._glow_stroke(p, cross, self.BLUE, 1.4)
+            for r, on in arms.values():
+                if on:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(_alpha(self.BLUE, 120))
+                    p.drawRoundedRect(r.adjusted(2, 2, -2, -2), 3, 3)
+        else:
+            base = QColor("#2f3237") if f in ("retro", "translucido") else self.c["part"]
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 85))
+            p.drawPath(cross.translated(0, 3))
+            br = cross.boundingRect()
+            g = QLinearGradient(br.topLeft(), br.bottomRight())
+            g.setColorAt(0, base.lighter(150))
+            g.setColorAt(1, base.darker(160))
+            p.setPen(QPen(base.darker(200), 1.2))
+            p.setBrush(g)
+            p.drawPath(cross)
+            for r, on in arms.values():
+                if on:
+                    self._glow(p, r.center(), 22, self.t["on"])
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(self.t["on"])
+                    p.drawRoundedRect(r.adjusted(1.5, 1.5, -1.5, -1.5), 3, 3)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(0, 0, 0, 60))
+            p.drawEllipse(c, 6, 6)
+        # flechas en relieve
+        p.setPen(Qt.NoPen)
+        p.setBrush(_alpha(self.BLUE, 200) if f == "contorno" else QColor(255, 255, 255, 110))
+        for (ox, oy) in ((0, -1), (0, 1), (-1, 0), (1, 0)):
+            tip = QPointF(c.x() + ox * (b - 8), c.y() + oy * (b - 8))
+            base_c = QPointF(c.x() + ox * (b - 16), c.y() + oy * (b - 16))
+            perp = QPointF(-oy * 5, ox * 5)
+            tri = QPainterPath(tip)
+            tri.lineTo(base_c + perp)
+            tri.lineTo(base_c - perp)
+            tri.closeSubpath()
+            p.drawPath(tri)
+
+    # ------------------------------------------------------------ vista trasera
+    def _draw_rear(self, p, rear):
+        """Vista trasera: paletas (arriba/abajo de cada lado), botones extra y perfil."""
+        pad, y0 = self.pad, self.BASE_H
+        p.setPen(QPen(self.t["dim"], 1, Qt.DashLine))
+        p.drawLine(QPointF(40, y0 + 2), QPointF(580, y0 + 2))
+        p.setPen(self.t["dim"])
+        self._font(p, 8)
+        p.drawText(QRectF(40, y0 + 6, 200, 14), Qt.AlignLeft, T("VISTA TRASERA"))
+
+        body = QPainterPath()
+        body.addRoundedRect(QRectF(130, y0 + 22, 360, 76), 38, 38)
+        if self.finish == "contorno":
+            p.setBrush(Qt.NoBrush)
+            self._glow_stroke(p, body, self.BLUE, 1.4)
+        elif self.finish == "plano":
+            p.setPen(QPen(self.c["edge"], 3))
+            p.setBrush(self.c["body"])
+            p.drawPath(body)
+        else:
+            br = body.boundingRect()
+            g = QLinearGradient(br.topLeft(), br.bottomLeft())
+            top = QColor("#f6f1e7") if self.finish == "retro" else self.c["body"].lighter(140)
+            g.setColorAt(0, top if self.finish != "translucido" else _alpha(top, 110))
+            g.setColorAt(1, top.darker(150) if self.finish != "translucido" else _alpha(top.darker(140), 60))
+            p.setPen(QPen(top.darker(180), 1.5))
+            p.setBrush(g)
+            p.drawPath(body)
+
+        names = REAR_LABELS[self.family]
+        slots = {BTN_GRIPL: QRectF(148, y0 + 32, 84, 24), BTN_GRIPL2: QRectF(148, y0 + 64, 84, 24),
+                 BTN_GRIPR: QRectF(388, y0 + 32, 84, 24), BTN_GRIPR2: QRectF(388, y0 + 64, 84, 24)}
+        for code in rear["grips"]:
+            self._pill(p, slots[code], names[code], code in pad.pressed)
+
+        cx = QRectF(244, y0 + 28, 132, 64)
+        row_y = cx.y()
+        if rear["profile"]:
+            prof = pad.abs.get(ABS_PROFILE, 0)
+            self._pill(p, QRectF(cx.x() + 6, row_y, cx.width() - 12, 20), T("Perfil {n}", n=prof), False, small=True)
+            row_y += 26
+        extras = rear["extras"]
+        shown = extras[:6]
+        for i, code in enumerate(shown):
+            r = QRectF(cx.x() + (i % 3) * 44, row_y + (i // 3) * 22, 40, 18)
+            self._pill(p, r, f"X{code - 0x2C0 + 1}", code in pad.pressed, small=True)
+        if len(extras) > len(shown):
+            p.setPen(self.t["dim"])
+            self._font(p, 7, bold=False)
+            p.drawText(QRectF(cx.x(), y0 + 92, cx.width(), 12), Qt.AlignCenter,
+                       T("+{n} más en la lista", n=len(extras) - len(shown)))
+
+
+class MapWizard(QDialog):
+    """Asistente: pide presionar, uno por uno, el botón de tu mando para cada botón del mando Xbox."""
+
+    def __init__(self, parent, pad, family):
+        super().__init__(parent)
+        self.setWindowTitle(APP_NAME + " — " + T("asignar botones"))
+        self.setMinimumWidth(460)
+        self.pad, self.mapping, self.step = pad, {}, 0
+        self.prev = set(pad.pressed)
+        # los gatillos analógicos no necesitan asignarse
+        self.roles = [r for r in VIRTUAL_ROLES
+                      if not (r == "tl2" and pad.triggers[0] is not None)
+                      and not (r == "tr2" and pad.triggers[1] is not None)]
+        v = QVBoxLayout(self)
+        self.lbl_step = QLabel()
+        self.lbl_step.setStyleSheet("color:#9aa3ad;")
+        v.addWidget(self.lbl_step)
+        self.lbl = QLabel()
+        self.lbl.setAlignment(Qt.AlignCenter)
+        self.lbl.setStyleSheet("font-size:20px;padding:18px;")
+        v.addWidget(self.lbl)
+        hint = QLabel(T("Presiona en tu mando el botón que quieres usar para este botón de Xbox.\n"
+                        "La cruceta y los sticks se copian solos."))
+        hint.setAlignment(Qt.AlignCenter)
+        hint.setWordWrap(True)
+        v.addWidget(hint)
+        row = QHBoxLayout()
+        skip = QPushButton(T("Saltar (dejar sin asignar)"))
+        skip.clicked.connect(lambda: self._next(None))
+        cancel = QPushButton(T("Cancelar"))
+        cancel.clicked.connect(self.reject)
+        row.addWidget(skip)
+        row.addStretch(1)
+        row.addWidget(cancel)
+        v.addLayout(row)
+        pad.listeners.append(self._on_report)
+        self.finished.connect(lambda _: pad.listeners.remove(self._on_report)
+                              if self._on_report in pad.listeners else None)
+        self._show()
+
+    def _show(self):
+        role = self.roles[self.step]
+        self.lbl_step.setText(T("Paso {a} de {b}", a=self.step + 1, b=len(self.roles)))
+        self.lbl.setText(T("Presiona:") + f"  <b>{T(ROLE_TEXT[role])}</b>")
+
+    def _on_report(self, pad):
+        new = pad.pressed - self.prev
+        self.prev = set(pad.pressed)
+        codes = [c for c in new if c not in self.mapping.values()]
+        if codes:
+            self._next(min(codes))
+
+    def _next(self, code):
+        role = self.roles[self.step]
+        if code is not None:
+            self.mapping[role] = code
+        self.step += 1
+        if self.step >= len(self.roles):
+            self.accept()
+        else:
+            self._show()
+
+
+# ----------------------------------------------------------------------------------
+#  Ventana principal
+# ----------------------------------------------------------------------------------
+class Main(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle(APP_NAME + " — " + T("prueba y calibración de mandos"))
+        self.setWindowIcon(app_icon())
+        self.resize(1100, 700)
+        self.pads = {}            # path -> Pad
+        self.ignored = set()      # paths que no son mandos
+        self.denied = set()       # mandos que no se pudieron abrir
+        self.current = None
+        self.calib = self._load_calib()
+        self.virtuals = {}        # path -> VirtualXbox activo
+        self.hidden = {}          # path -> nodos del mando real ocultados a los juegos
+        self.mappings = self._load_json(MAPPINGS_FILE)
+        self.quitting = False
+        self.tray = None
+
+        root = QWidget()
+        lay = QVBoxLayout(root)
+        top = QHBoxLayout()
+        top.addWidget(QLabel(T("<b>Mando:</b>")))
+        self.cb_pad = QComboBox()
+        self.cb_pad.setMinimumWidth(380)
+        self.cb_pad.currentIndexChanged.connect(self._select)
+        top.addWidget(self.cb_pad, 1)
+        top.addSpacing(16)
+        self.settings = QSettings("padlab", "padlab")
+        top.addWidget(QLabel(T("Estilo del mando:")))
+        self.cb_family = QComboBox()
+        for k, v in FAMILIES.items():
+            self.cb_family.addItem(T(v), k)
+        self.cb_family.currentIndexChanged.connect(self._family_changed)
+        top.addWidget(self.cb_family)
+        top.addSpacing(8)
+        top.addWidget(QLabel(T("Color:")))
+        self.cb_color = QComboBox()
+        for k, v in BODY_COLORS.items():
+            self.cb_color.addItem(T(v["name"]), k)
+        self.cb_color.setCurrentIndex(max(0, self.cb_color.findData(self.settings.value("color", "oscuro"))))
+        self.cb_color.currentIndexChanged.connect(self._color_changed)
+        top.addWidget(self.cb_color)
+        top.addSpacing(8)
+        top.addWidget(QLabel(T("Acabado:")))
+        self.cb_finish = QComboBox()
+        for k, v in FINISHES.items():
+            self.cb_finish.addItem(T(v), k)
+        self.cb_finish.setCurrentIndex(max(0, self.cb_finish.findData(self.settings.value("finish", "relieve"))))
+        self.cb_finish.currentIndexChanged.connect(self._finish_changed)
+        top.addWidget(self.cb_finish)
+        lay.addLayout(top)
+
+        self.banner = QLabel()
+        self.banner.setWordWrap(True)
+        self.banner.setStyleSheet("background:#5c3b00;color:#ffd9a0;padding:8px;border-radius:6px;")
+        self.banner.hide()
+        lay.addWidget(self.banner)
+
+        self.tabs = QTabWidget()
+        lay.addWidget(self.tabs, 1)
+        self._build_test_tab()
+        self._build_virtual_tab()
+        self._build_calib_tab()
+        self._build_info_tab()
+        self.diag_tab = self._build_diag_tab()
+        self.need_pad = [self.tabs.widget(i) for i in (1, 2, 3)]   # pestañas que necesitan un mando
+        self._setup_tray()
+        self._build_settings_tab()
+        self._start_server()
+        self.setCentralWidget(root)
+
+        self.ui_timer = QTimer(self, interval=16, timeout=self._tick)
+        self.ui_timer.start()
+        self.scan_timer = QTimer(self, interval=1500, timeout=self.scan)
+        self.scan_timer.start()
+        self.calib_state = None
+        self.axis_rows, self.btn_labels = {}, {}
+        self._rebuild_combo()
+        self.scan()
+
+    # ------------------------------------------------------------------ escaneo
+    def scan(self):
+        paths = set(glob.glob("/dev/input/event*"))
+        # quitar desconectados
+        for path in list(self.pads):
+            if path not in paths or self.pads[path].disconnected:
+                if path in self.virtuals:
+                    self.virtuals.pop(path).close()
+                self.hidden.pop(path, None)
+                self.pads[path].close()
+                del self.pads[path]
+                self._rebuild_combo()
+        self.ignored &= paths
+        self.denied &= paths
+        for path in sorted(paths - set(self.pads) - self.ignored):
+            info = describe_node(path)
+            if not info["is_gamepad"] or info.get("is_virtual"):
+                self.ignored.add(path)
+                continue
+            try:
+                self.pads[path] = Pad(info)
+                self.denied.discard(path)
+                self.ignored.discard(path)
+                self._rebuild_combo(select=path)
+                self._on_pad_connected(self.pads[path])
+            except PermissionError:
+                if info["is_joystick"]:
+                    self.denied.add(path)
+                else:                      # ocultado a propósito (regla udev): no es un mando para los juegos
+                    self.ignored.add(path)
+            except OSError:
+                pass
+        self._update_banner()
+
+    def _on_pad_connected(self, pad):
+        if not self.isVisible():
+            self.notify(T("Mando conectado"), pad.name)
+        if pad.key_id in self._auto_virtual_ids():
+            QTimer.singleShot(300, lambda: self._activate_virtual(pad, auto=True) if pad.path in self.pads else None)
+
+    def _auto_virtual_ids(self):
+        val = self.settings.value("auto_virtual", [])
+        return [val] if isinstance(val, str) else list(val or [])
+
+    def _update_banner(self):
+        if self.denied:
+            names = ", ".join(sorted(describe_node(p)["name"] for p in self.denied))
+            self.banner.setText(
+                T("⚠ No tengo permiso para leer: <b>{names}</b>.<br>"
+                  "Normalmente el sistema da acceso a los mandos automáticamente. Si no, agrega tu usuario "
+                  "al grupo <i>input</i> con <code>sudo usermod -aG input $USER</code> y vuelve a iniciar sesión.",
+                  names=names))
+            self.banner.show()
+        else:
+            self.banner.hide()
+
+    def _rebuild_combo(self, select=None):
+        keep = select or (self.current.path if self.current and self.current.path in self.pads else None)
+        self.cb_pad.blockSignals(True)
+        self.cb_pad.clear()
+        for path, pad in sorted(self.pads.items()):
+            conn = {e.BUS_USB: "USB", e.BUS_BLUETOOTH: "Bluetooth"}.get(pad.bus, T("otro"))
+            self.cb_pad.addItem(f"{pad.name}  ·  {conn}  ·  {pad.key_id}", path)
+        self.cb_pad.blockSignals(False)
+        self._update_tray()
+        if self.pads:
+            idx = max(0, self.cb_pad.findData(keep)) if keep else 0
+            self.cb_pad.setCurrentIndex(idx)
+            self._select(idx)
+            self.test_stack.setCurrentIndex(1)
+        else:
+            self.current = None
+            self.calib_state = None
+            self.test_stack.setCurrentIndex(0)
+        for wdg in self.need_pad:
+            self.tabs.setTabEnabled(self.tabs.indexOf(wdg), bool(self.pads))
+        self._refresh_diag()
+
+    def _select(self, idx):
+        path = self.cb_pad.itemData(idx)
+        if not path or path not in self.pads:
+            return
+        if self.current is self.pads[path]:
+            return
+        if self.current and self._calib_listener in self.current.listeners:
+            self.current.listeners.remove(self._calib_listener)
+        self.current = self.pads[path]
+        self.calib_state = None
+        self._fill_test_tab()
+        self._fill_info_tab()
+        self._fill_calib_tab()
+        self._fill_virtual_tab()
+        self._update_tray()
+
+    def family(self):
+        sel = self.cb_family.currentData()
+        if sel == "auto" and self.current:
+            return self.current.auto_family
+        return sel if sel != "auto" else "generic"
+
+    def _finish_changed(self):
+        key = self.cb_finish.currentData()
+        self.settings.setValue("finish", key)
+        self.view.set_finish(key)
+
+    def _color_changed(self):
+        key = self.cb_color.currentData()
+        self.settings.setValue("color", key)
+        self.view.set_colors(key)
+
+    def _family_changed(self):
+        if self.current:
+            self._fill_test_tab()
+            self._fill_info_tab()
+
+    # ---------------------------------------------------------- pestaña Prueba
+    def _build_test_tab(self):
+        self.test_stack = QStackedWidget()
+        self.empty = QLabel("🎮\n\n" + T("Conecta un mando (cable, Bluetooth o dongle).\n"
+                                         "Aparecerá aquí automáticamente."))
+        self.empty.setAlignment(Qt.AlignCenter)
+        self.empty.setStyleSheet("font-size:18px;color:#9aa3ad;")
+        self.test_stack.addWidget(self.empty)
+        w = QWidget()
+        self.test_stack.addWidget(w)
+        h = QHBoxLayout(w)
+        left = QVBoxLayout()
+        self.view = PadView()
+        self.view.set_colors(self.cb_color.currentData())
+        self.view.set_finish(self.cb_finish.currentData())
+        left.addWidget(self.view, 1)
+        self.lbl_generic = QLabel(T("⚠ Este mando usa botones genéricos (modo D-input), sin un orden estándar: "
+                                    "mira cuál se ilumina en la lista de botones. Si tu mando tiene modo X-input "
+                                    "(por ejemplo, manteniendo X al conectarlo), los botones se verán en el dibujo."))
+        self.lbl_generic.setWordWrap(True)
+        self.lbl_generic.setStyleSheet("color:#f67400;")
+        self.lbl_generic.hide()
+        left.addWidget(self.lbl_generic)
+        row = QHBoxLayout()
+        self.lbl_rate = QLabel()
+        row.addWidget(self.lbl_rate, 1)
+        self.btn_rum = []
+        for text, s, wk in (("Vibrar: motor fuerte", 1.0, 0.0), ("Motor débil", 0.0, 1.0), ("Ambos", 1.0, 1.0)):
+            b = QPushButton(T(text))
+            b.clicked.connect(lambda _=False, s=s, wk=wk: self._rumble(s, wk))
+            row.addWidget(b)
+            self.btn_rum.append(b)
+        left.addLayout(row)
+        h.addLayout(left, 3)
+
+        right_w = QWidget()
+        right_w.setFixedWidth(400)          # ancho fijo: así el dibujo no cambia de tamaño al presionar
+        right = QVBoxLayout(right_w)
+        right.setContentsMargins(0, 0, 0, 0)
+        g1 = QGroupBox(T("Ejes"))
+        v1 = QVBoxLayout(g1)
+        self.tbl_axes = QTableWidget(0, 4)
+        self.tbl_axes.setHorizontalHeaderLabels([T(x) for x in ("Eje", "Función", "Valor", "Rango")])
+        self.tbl_axes.verticalHeader().hide()
+        self.tbl_axes.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        hdr = self.tbl_axes.horizontalHeader()
+        hdr.setSectionResizeMode(QHeaderView.Fixed)
+        for col, width in enumerate((96, 136, 64)):
+            hdr.resizeSection(col, width)
+        hdr.setStretchLastSection(True)
+        self.tbl_axes.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        v1.addWidget(self.tbl_axes)
+        right.addWidget(g1, 1)
+        g2 = QGroupBox(T("Botones (se iluminan al presionarlos)"))
+        v2 = QVBoxLayout(g2)
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.NoFrame)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.btn_holder = QWidget()
+        self.btn_grid = QGridLayout(self.btn_holder)
+        self.btn_grid.setSpacing(4)
+        sc.setWidget(self.btn_holder)
+        v2.addWidget(sc)
+        right.addWidget(g2, 1)
+        h.addWidget(right_w)
+        self.tabs.addTab(self.test_stack, T("Prueba"))
+
+    def _fill_test_tab(self):
+        pad, fam = self.current, self.family()
+        self.view.set_pad(pad, fam)
+        self.lbl_generic.setVisible(not pad.standard_buttons)
+        for b in self.btn_rum:
+            b.setEnabled(pad.can_rumble)
+            b.setToolTip("" if pad.can_rumble else T("Este mando (o su driver) no informa soporte de vibración."))
+        self.tbl_axes.setRowCount(len(pad.absinfo))
+        self.axis_rows = {}
+        for i, code in enumerate(sorted(pad.absinfo)):
+            ai = pad.absinfo[code]
+            self.tbl_axes.setItem(i, 0, QTableWidgetItem(code_name(e.EV_ABS, code)))
+            self.tbl_axes.setItem(i, 1, QTableWidgetItem(T(pad.axis_role.get(code, AXIS_DESC.get(code, "")))))
+            self.tbl_axes.setItem(i, 2, QTableWidgetItem(str(pad.abs.get(code, 0))))
+            self.tbl_axes.setItem(i, 3, QTableWidgetItem(f"{ai.min} … {ai.max}"))
+            self.axis_rows[code] = i
+        while self.btn_grid.count():
+            item = self.btn_grid.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        self.btn_labels = {}
+        lab = labels(fam)
+        for i, code in enumerate(pad.keys):
+            role = CODE_ROLE.get(code)
+            text = f"{lab[role]}  ·  {code_name(e.EV_KEY, code)}" if role else code_name(e.EV_KEY, code)
+            if code == e.BTN_Z and fam == "nintendo":
+                text = T("Captura") + f"  ·  {code_name(e.EV_KEY, code)}"
+            if code in GRIP_BTNS:
+                text = T("Paleta") + f" {REAR_LABELS[fam][code]}  ·  {code_name(e.EV_KEY, code)}"
+            if code in EXTRA_BTN_RANGE:
+                text = f"Extra X{code - 0x2C0 + 1}"
+            if code in GAMEPAD_BTN_RANGE and not pad.standard_buttons:
+                text = T("Botón") + f" {code - 0x120 + 1}  ·  {code_name(e.EV_KEY, code)}"
+            w = QLabel(text)
+            w.setAlignment(Qt.AlignCenter)
+            w.setMinimumHeight(26)
+            w.setToolTip(f"{text}  ({code_name(e.EV_KEY, code)})" if code_name(e.EV_KEY, code) not in text else text)
+            w.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+            self.btn_labels[code] = w
+            self.btn_grid.addWidget(w, i // 2, i % 2)
+        self._paint_buttons()
+
+    def _paint_buttons(self):
+        for code, w in self.btn_labels.items():
+            on = code in self.current.pressed
+            w.setStyleSheet(self._chip_css(on))
+
+    def _rumble(self, strong, weak):
+        try:
+            self.current.rumble(strong, weak)
+        except OSError as ex:
+            QMessageBox.warning(self, APP_NAME, T("No se pudo vibrar el mando:") + f"\n{ex}")
+
+    def _tick(self):
+        pad = self.current
+        if not pad or not pad.dirty:
+            if pad and self.lbl_rate.text() and pad.report_rate() is None:
+                self.lbl_rate.setText(T("Frecuencia de reporte: mueve un stick sin parar para medirla"))
+            return
+        pad.dirty = False
+        self.view.update()
+        for code, row in self.axis_rows.items():
+            item = self.tbl_axes.item(row, 2)
+            val = str(pad.abs.get(code, 0))
+            if item.text() != val:
+                item.setText(val)
+        self._paint_buttons()
+        rate = pad.report_rate()
+        self.lbl_rate.setText(T("Frecuencia de reporte: ~{n} Hz", n=f"{rate:.0f}") if rate else
+                              T("Frecuencia de reporte: mueve un stick sin parar para medirla"))
+        if self.calib_state:
+            self._calib_progress()
+
+    # ------------------------------------------------- segundo plano (bandeja)
+    def _setup_tray(self):
+        self.tray = None
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        self.tray = QSystemTrayIcon(app_icon(), self)
+        menu = QMenu()
+        self.act_show = menu.addAction(T("Abrir PadLab"))
+        self.act_show.triggered.connect(self.show_window)
+        menu.addSeparator()
+        self.act_virtual = menu.addAction("")
+        self.act_virtual.triggered.connect(self._tray_virtual)
+        menu.addSeparator()
+        act_quit = menu.addAction(T("Salir de PadLab"))
+        act_quit.triggered.connect(self.quit_app)
+        self.tray_menu = menu
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(self._tray_clicked)
+        self.tray.show()
+        self._update_tray()
+
+    def _tray_clicked(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.hide() if self.isVisible() and not self.isMinimized() else self.show_window()
+
+    def show_window(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _tray_virtual(self):
+        pad = self.current
+        if not pad:
+            self.show_window()
+            return
+        if pad.path in self.virtuals:
+            self._deactivate_virtual(pad, notify=False)
+        else:
+            self._activate_virtual(pad)
+
+    def _update_tray(self):
+        if not getattr(self, "tray", None):
+            return
+        pad = self.current
+        if not pad:
+            self.act_virtual.setText(T("Mando Xbox virtual: conecta un mando"))
+            self.act_virtual.setEnabled(False)
+        else:
+            on = pad.path in self.virtuals
+            self.act_virtual.setEnabled(True)
+            self.act_virtual.setText((T("Desactivar mando Xbox virtual") if on else T("Activar mando Xbox virtual"))
+                                     + f"  ({pad.name})")
+        n = len(self.pads)
+        tip = APP_NAME + " — " + (T("{n} mando(s) conectado(s)", n=n) if n else T("sin mandos conectados"))
+        if self.virtuals:
+            tip += " · " + T("Xbox virtual activo")
+        self.tray.setToolTip(tip)
+
+    def notify(self, title, text):
+        if getattr(self, "tray", None) and self.settings.value("notify", "true") == "true":
+            self.tray.showMessage(title, text, app_icon(), 4000)
+
+    def quit_app(self):
+        self.quitting = True
+        for vx in list(self.virtuals.values()):
+            vx.close()
+        self.virtuals.clear()
+        if getattr(self, "server", None):
+            self.server.close()
+        if getattr(self, "tray", None):
+            self.tray.hide()
+        QApplication.quit()
+
+    # ------------------------------------------------------------ pestaña Ajustes
+    def _build_settings_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight)
+        self.cb_lang = QComboBox()
+        for key, text in (("auto", T("Automático (idioma del sistema)")), ("es", "Español"), ("en", "English")):
+            self.cb_lang.addItem(text, key)
+        self.cb_lang.setCurrentIndex(max(0, self.cb_lang.findData(self.settings.value("lang", "auto"))))
+        self.cb_lang.currentIndexChanged.connect(self._lang_changed)
+        form.addRow(f"<b>{T('Idioma')}:</b>", self.cb_lang)
+        self.cb_theme = QComboBox()
+        for key, text in (("system", T("Sistema (como el escritorio)")), ("light", T("Claro")), ("dark", T("Oscuro"))):
+            self.cb_theme.addItem(text, key)
+        self.cb_theme.setCurrentIndex(max(0, self.cb_theme.findData(self.settings.value("theme", "system"))))
+        self.cb_theme.currentIndexChanged.connect(self._theme_changed)
+        form.addRow(f"<b>{T('Tema')}:</b>", self.cb_theme)
+        v.addLayout(form)
+
+        g = QGroupBox(T("Segundo plano"))
+        gv = QVBoxLayout(g)
+        self.chk_bg = QCheckBox(T("Al cerrar la ventana, seguir funcionando en segundo plano (ícono junto al reloj)"))
+        self.chk_bg.setChecked(self.settings.value("background", "true") == "true")
+        self.chk_bg.toggled.connect(lambda on: self.settings.setValue("background", "true" if on else "false"))
+        self.chk_autostart = QCheckBox(T("Iniciar PadLab al encender la PC (directo en segundo plano)"))
+        self.chk_autostart.setChecked(os.path.exists(AUTOSTART_FILE))
+        self.chk_autostart.toggled.connect(self._autostart_changed)
+        self.chk_notify = QCheckBox(T("Mostrar avisos (mando conectado, mando virtual activado)"))
+        self.chk_notify.setChecked(self.settings.value("notify", "true") == "true")
+        self.chk_notify.toggled.connect(lambda on: self.settings.setValue("notify", "true" if on else "false"))
+        for c in (self.chk_bg, self.chk_autostart, self.chk_notify):
+            gv.addWidget(c)
+        if not getattr(self, "tray", None):
+            warn = QLabel(T("⚠ Tu escritorio no tiene bandeja del sistema: al cerrar la ventana, PadLab se cerrará."))
+            warn.setStyleSheet("color:#f67400;")
+            gv.addWidget(warn)
+        v.addWidget(g)
+
+        about = QLabel(f"<b>{APP_NAME} {APP_VERSION}</b><br>"
+                       + T("Probar, calibrar y diagnosticar mandos de juego en Linux.") + "<br>"
+                       + f"<a href='{APP_URL}'>{APP_URL}</a><br><br>"
+                       + "<span style='color:#9aa3ad;'>"
+                       + T("Proyecto no oficial: no está afiliado a Sony, Microsoft ni Nintendo.") + "</span>")
+        about.setOpenExternalLinks(True)
+        about.setWordWrap(True)
+        v.addWidget(about)
+        v.addStretch(1)
+        self.tabs.addTab(w, T("Ajustes"))
+
+    def _lang_changed(self):
+        self.settings.setValue("lang", self.cb_lang.currentData())
+        if QMessageBox.question(self, APP_NAME, T("El idioma cambia al reiniciar PadLab. ¿Reiniciar ahora?")
+                                ) == QMessageBox.Yes:
+            self.restart_app()
+
+    def restart_app(self):
+        if self.virtuals:
+            QMessageBox.information(self, APP_NAME, T("Se desactivará el mando Xbox virtual durante el reinicio."))
+        if getattr(self, "server", None):
+            self.server.close()                        # la nueva instancia no debe encontrar a esta
+        QProcess.startDetached(sys.executable, [os.path.abspath(__file__)])
+        self.quit_app()
+
+    def _theme_changed(self):
+        key = self.cb_theme.currentData()
+        self.settings.setValue("theme", key)
+        apply_theme(key)
+        self._fill_test_tab() if self.current else None
+
+    def _autostart_changed(self, on):
+        if on:
+            launcher = shutil.which("padlab") or os.path.expanduser("~/.local/bin/padlab")
+            exec_line = f"{launcher} --tray" if os.path.exists(launcher) else \
+                f"{sys.executable} {os.path.abspath(__file__)} --tray"
+            os.makedirs(os.path.dirname(AUTOSTART_FILE), exist_ok=True)
+            with open(AUTOSTART_FILE, "w") as fh:
+                fh.write("[Desktop Entry]\nType=Application\nName=PadLab\n"
+                         f"Comment={T('Prueba y calibración de mandos (segundo plano)')}\n"
+                         f"Exec={exec_line}\nIcon=padlab\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")
+        elif os.path.exists(AUTOSTART_FILE):
+            os.remove(AUTOSTART_FILE)
+
+    def _chip_css(self, on):
+        dark = self.palette().color(QPalette.Window).lightness() < 128
+        base = "border-radius:5px;padding:2px 6px;"
+        if on:
+            return base + "background:#3daee9;color:white;"
+        return base + ("background:#3a3f47;color:#cfd6de;" if dark else "background:#dde1e6;color:#2b2f36;")
+
+    # ------------------------------------------------------------ instancia única
+    def _start_server(self):
+        self.server = QLocalServer(self)
+        QLocalServer.removeServer(SERVER_NAME)
+        self.server.newConnection.connect(self._on_second_instance)
+        self.server.listen(SERVER_NAME)
+
+    def _on_second_instance(self):
+        conn = self.server.nextPendingConnection()
+        if conn:
+            conn.disconnectFromServer()
+        self.show_window()
+
+    # ---------------------------------------------------- pestaña Xbox virtual
+    def _build_virtual_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        intro = QLabel(T(
+            "Convierte tu mando en un <b>mando de Xbox 360 virtual</b>, igual que hace Steam Input pero sin Steam. "
+            "Los juegos fuera de Steam, <b>Wine/Proton, Lutris, Heroic, Bottles y emuladores</b> lo ven como un "
+            "mando de Xbox estándar. La calibración y la zona muerta de PadLab se aplican, y la vibración de los "
+            "juegos se reenvía a tu mando."))
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+
+        self.box_uinput = QFrame()
+        self.box_uinput.setStyleSheet("background:#5c3b00;color:#ffd9a0;border-radius:6px;")
+        bu = QHBoxLayout(self.box_uinput)
+        lu = QLabel(T("⚠ Tu sistema todavía no permite crear mandos virtuales (falta acceso a <i>/dev/uinput</i>)."))
+        lu.setWordWrap(True)
+        bu.addWidget(lu, 1)
+        b = QPushButton(T("Permitir (pide tu contraseña)…"))
+        b.clicked.connect(self._enable_uinput)
+        bu.addWidget(b)
+        v.addWidget(self.box_uinput)
+
+        self.lbl_vstate = QLabel()
+        self.lbl_vstate.setStyleSheet("font-size:16px;padding:6px;")
+        v.addWidget(self.lbl_vstate)
+        self.chk_hide = QCheckBox(T("Ocultar el mando real a los juegos mientras está activo "
+                                    "(recomendado: evita que vean dos mandos; pide tu contraseña)"))
+        self.chk_hide.setChecked(self.settings.value("hide_real", "true") == "true")
+        self.chk_hide.toggled.connect(lambda on: self.settings.setValue("hide_real", "true" if on else "false"))
+        v.addWidget(self.chk_hide)
+        self.chk_auto = QCheckBox(T("Activar automáticamente cada vez que se conecte este mando"))
+        self.chk_auto.toggled.connect(self._auto_virtual_changed)
+        v.addWidget(self.chk_auto)
+        row = QHBoxLayout()
+        self.btn_vtoggle = QPushButton()
+        self.btn_vtoggle.setMinimumHeight(34)
+        self.btn_vtoggle.clicked.connect(self._virtual_toggle)
+        self.btn_vmap = QPushButton(T("Asignar botones…"))
+        self.btn_vmap.clicked.connect(self._virtual_wizard)
+        self.btn_vreset = QPushButton(T("Restablecer asignación"))
+        self.btn_vreset.clicked.connect(self._virtual_reset_map)
+        self.btn_vshow = QPushButton(T("Volver a mostrar el mando real…"))
+        self.btn_vshow.clicked.connect(self._show_real)
+        for bb in (self.btn_vtoggle, self.btn_vmap, self.btn_vreset, self.btn_vshow):
+            row.addWidget(bb)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.lbl_vgeneric = QLabel(T("⚠ Tu mando es genérico (modo D-input): usa <b>Asignar botones…</b> antes de "
+                                     "activar, para decirle a PadLab qué botón es cada uno."))
+        self.lbl_vgeneric.setWordWrap(True)
+        self.lbl_vgeneric.setStyleSheet("color:#f67400;")
+        v.addWidget(self.lbl_vgeneric)
+        self.tbl_map = QTableWidget(len(VIRTUAL_ROLES), 2)
+        self.tbl_map.setHorizontalHeaderLabels([T("Botón del mando Xbox virtual"), T("Botón de tu mando")])
+        self.tbl_map.verticalHeader().hide()
+        self.tbl_map.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_map.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        v.addWidget(self.tbl_map, 1)
+        note = QLabel(T("PadLab sigue funcionando en segundo plano aunque cierres la ventana (ícono junto al reloj). "
+                        "Si usas Steam al mismo tiempo, desactiva Steam Input para este mando para no tener controles "
+                        "duplicados. Los sensores de movimiento (giroscopio) no se copian al mando virtual."))
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#9aa3ad;")
+        v.addWidget(note)
+        self.tabs.addTab(w, T("Xbox virtual"))
+
+    def _auto_virtual_changed(self, on):
+        if not self.current:
+            return
+        ids = set(self._auto_virtual_ids())
+        (ids.add if on else ids.discard)(self.current.key_id)
+        self.settings.setValue("auto_virtual", sorted(ids))
+
+    def _mapping_for(self, pad):
+        saved = self.mappings.get(pad.key_id)
+        if saved:
+            return {r: int(c) for r, c in saved.items()}
+        return default_mapping(pad)
+
+    def _fill_virtual_tab(self):
+        pad = self.current
+        if not pad:
+            return
+        self.box_uinput.setVisible(not uinput_ready())
+        active = pad.path in self.virtuals
+        if active:
+            self.lbl_vstate.setText(T("🟢 <b>Mando Xbox virtual activo</b> — los juegos ven un mando de Xbox 360")
+                                    + (T(" · mando real oculto") if pad.path in self.hidden else ""))
+            self.btn_vtoggle.setText(T("Desactivar mando Xbox virtual"))
+        else:
+            self.lbl_vstate.setText(T("⚪ Mando Xbox virtual desactivado")
+                                    + (T(" · ⚠ el mando real sigue oculto") if pad.path in self.hidden else ""))
+            self.btn_vtoggle.setText(T("Activar mando Xbox virtual"))
+        self.btn_vshow.setVisible(pad.path in self.hidden)
+        self.chk_auto.blockSignals(True)
+        self.chk_auto.setChecked(pad.key_id in self._auto_virtual_ids())
+        self.chk_auto.blockSignals(False)
+        if pad.driver == "xpad" and not active:
+            self.lbl_vstate.setText(self.lbl_vstate.text() + "<br><span style='font-size:12px;color:#9aa3ad;'>"
+                                    + T("Tu mando ya funciona en modo Xbox (X-input); el virtual solo hace falta si "
+                                        "quieres usar la calibración de PadLab o algún juego no lo detecta.")
+                                    + "</span>")
+        self.lbl_vgeneric.setVisible(not pad.standard_buttons and pad.key_id not in self.mappings)
+        mapping = self._mapping_for(pad)
+        lab = labels(self.family())
+        for i, role in enumerate(VIRTUAL_ROLES):
+            self.tbl_map.setItem(i, 0, QTableWidgetItem(T(ROLE_TEXT[role])))
+            code = mapping.get(role)
+            if role in ("tl2", "tr2") and pad.triggers[0 if role == "tl2" else 1] is not None:
+                src = T("Gatillo analógico") + " (" + code_name(e.EV_ABS, pad.triggers[0 if role == "tl2" else 1]) + ")"
+            elif code is None:
+                src = T("— sin asignar —")
+            else:
+                r = CODE_ROLE.get(code)
+                src = (f"{lab[r]}  ·  " if r and pad.standard_buttons else "") + code_name(e.EV_KEY, code)
+            self.tbl_map.setItem(i, 1, QTableWidgetItem(src))
+
+    def _virtual_toggle(self):
+        pad = self.current
+        if not pad:
+            return
+        if pad.path in self.virtuals:
+            self._deactivate_virtual(pad)
+        else:
+            self._activate_virtual(pad)
+
+    def _deactivate_virtual(self, pad, notify=True):
+        self.virtuals.pop(pad.path).close()
+        if pad.path in self.hidden and notify:
+            QMessageBox.information(
+                self, APP_NAME, T("Mando virtual desactivado.\n\nEl mando real sigue oculto a los juegos: "
+                                  "usa «Volver a mostrar el mando real» o desconéctalo y vuelve a conectarlo."))
+        self._after_virtual_change()
+
+    def _after_virtual_change(self):
+        if self.current:
+            self._fill_virtual_tab()
+        self._update_tray()
+        QTimer.singleShot(800, self._refresh_diag)
+
+    def _activate_virtual(self, pad, auto=False):
+        if pad.path in self.virtuals:
+            return
+        if not uinput_ready():
+            if auto:
+                return
+            if QMessageBox.question(self, APP_NAME, T("Para crear mandos virtuales hay que habilitar /dev/uinput "
+                                                      "una sola vez (pide tu contraseña). ¿Hacerlo ahora?")
+                                    ) != QMessageBox.Yes:
+                return
+            if not self._enable_uinput():
+                return
+        try:
+            self.virtuals[pad.path] = VirtualXbox(pad, self._mapping_for(pad), grab=True)
+        except (OSError, evdev.UInputError) as ex:
+            if not auto:
+                QMessageBox.warning(self, APP_NAME, T("No se pudo crear el mando virtual:") + f"\n{ex}")
+            return
+        if self.chk_hide.isChecked() and pad.path not in self.hidden:
+            self._hide_real(pad)
+        if auto:
+            self.notify(T("Mando Xbox virtual activado"), pad.name)
+        self._after_virtual_change()
+
+    def _real_nodes(self, pad):
+        info = describe_node(pad.path)
+        devs = [pad.path] + [f"/dev/input/{j}" for j in info["js_visible"]] + hidraw_nodes(pad.event)
+        syss = [f"/sys/class/input/{pad.event}"] + [f"/sys/class/input/{j}" for j in info["js"]] + \
+               [f"/sys/class/hidraw/{os.path.basename(h)}" for h in hidraw_nodes(pad.event)]
+        return devs, syss
+
+    def _hide_real(self, pad):
+        devs, _ = self._real_nodes(pad)
+        # PadLab ya tiene el mando abierto, así que lo sigue leyendo; los juegos ya no pueden abrirlo.
+        ok, msg = run_as_root({}, "chmod 600 " + " ".join(shlex.quote(d) for d in devs))
+        if ok:
+            self.hidden[pad.path] = devs
+        else:
+            QMessageBox.warning(self, APP_NAME, T("El mando virtual está activo, pero no se pudo ocultar el mando "
+                                                  "real (los juegos podrían ver dos mandos):") + f"\n{msg}")
+
+    def _show_real(self):
+        pad = self.current
+        if not pad or pad.path not in self.hidden:
+            return
+        _, syss = self._real_nodes(pad)
+        ok, msg = run_as_root({}, "udevadm trigger --action=change " + " ".join(shlex.quote(x) for x in syss))
+        if ok:
+            self.hidden.pop(pad.path, None)
+        else:
+            QMessageBox.warning(self, APP_NAME, T("No se pudo volver a mostrar el mando real:") + f"\n{msg}\n\n"
+                                + T("También puedes desconectarlo y volver a conectarlo."))
+        self._fill_virtual_tab()
+        QTimer.singleShot(800, self._refresh_diag)
+
+    def _enable_uinput(self):
+        rule = ('# Creado por PadLab: permite al usuario de la sesión crear mandos virtuales\n'
+                'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"\n')
+        ok, msg = run_as_root(
+            {UINPUT_RULE: rule, UINPUT_MODULE: "uinput\n"},
+            "modprobe uinput && udevadm control --reload-rules && "
+            "udevadm trigger --action=change /sys/devices/virtual/misc/uinput")
+        if not ok:
+            QMessageBox.warning(self, APP_NAME, T("No se pudo habilitar uinput:") + f"\n{msg}")
+            return False
+        for _ in range(20):                    # esperar a que udev aplique el permiso
+            if uinput_ready():
+                break
+            time.sleep(0.1)
+        self.box_uinput.setVisible(not uinput_ready())
+        if not uinput_ready():
+            QMessageBox.information(self, APP_NAME, T("Listo. Si sigue sin funcionar, cierra sesión y vuelve a entrar."))
+        return uinput_ready()
+
+    def _save_mappings(self):
+        os.makedirs(CONF_DIR, exist_ok=True)
+        json.dump(self.mappings, open(MAPPINGS_FILE, "w"), indent=2)
+
+    def _virtual_wizard(self):
+        pad = self.current
+        if not pad:
+            return
+        dlg = MapWizard(self, pad, self.family())
+        if dlg.exec() == QDialog.Accepted:
+            self.mappings[pad.key_id] = {r: c for r, c in dlg.mapping.items()}
+            self._save_mappings()
+            if pad.path in self.virtuals:
+                self.virtuals[pad.path].map = dict(dlg.mapping)
+            self._fill_virtual_tab()
+
+    def _virtual_reset_map(self):
+        pad = self.current
+        if pad and pad.key_id in self.mappings:
+            del self.mappings[pad.key_id]
+            self._save_mappings()
+            if pad.path in self.virtuals:
+                self.virtuals[pad.path].map = default_mapping(pad)
+        self._fill_virtual_tab()
+
+    def closeEvent(self, ev):
+        if not self.quitting and self.tray and self.settings.value("background", "true") == "true":
+            ev.ignore()
+            self.hide()
+            if self.settings.value("tray_hint_shown", "false") != "true":
+                self.notify(T("PadLab sigue en segundo plano"),
+                            T("Haz clic en el ícono junto al reloj para abrirlo, o clic derecho → Salir."))
+                self.settings.setValue("tray_hint_shown", "true")
+            return
+        self.quit_app()
+        super().closeEvent(ev)
+
+    # ------------------------------------------------------ pestaña Calibración
+    def _build_calib_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        intro = QLabel(T(
+            "<b>1.</b> Suelta los sticks y mide el reposo: así se detecta la <i>deriva</i> (drift).<br>"
+            "<b>2.</b> Gira los dos sticks en círculos completos, llegando a los bordes, para medir el recorrido.<br>"
+            "<b>3.</b> Ajusta la zona muerta y aplica. <i>Aplicar</i> dura hasta que desconectes el mando; "
+            "<i>Guardar permanente</i> lo deja para siempre (pide tu contraseña)."))
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        row = QHBoxLayout()
+        self.btn_rest = QPushButton(T("1. Medir reposo (3 s)"))
+        self.btn_rest.clicked.connect(lambda: self._calib_start("rest", 3.0))
+        self.btn_range = QPushButton(T("2. Medir recorrido (6 s)"))
+        self.btn_range.clicked.connect(lambda: self._calib_start("range", 6.0))
+        row.addWidget(self.btn_rest)
+        row.addWidget(self.btn_range)
+        self.lbl_calib = QLabel()
+        row.addWidget(self.lbl_calib, 1)
+        v.addLayout(row)
+        self.tbl_cal = QTableWidget(0, 7)
+        self.tbl_cal.setHorizontalHeaderLabels(
+            [T(x) for x in ("Eje", "Mín. medido", "Máx. medido", "Reposo", "Ruido", "Deriva", "Zona muerta actual")])
+        self.tbl_cal.verticalHeader().hide()
+        self.tbl_cal.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_cal.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        v.addWidget(self.tbl_cal, 1)
+        dz = QHBoxLayout()
+        dz.addWidget(QLabel(T("Zona muerta stick izquierdo:")))
+        self.sp_dz_l = QSpinBox(suffix=" %", minimum=0, maximum=40)
+        dz.addWidget(self.sp_dz_l)
+        dz.addSpacing(20)
+        dz.addWidget(QLabel(T("Stick derecho:")))
+        self.sp_dz_r = QSpinBox(suffix=" %", minimum=0, maximum=40)
+        dz.addWidget(self.sp_dz_r)
+        dz.addStretch(1)
+        v.addLayout(dz)
+        acts = QHBoxLayout()
+        b1 = QPushButton(T("Aplicar ahora"))
+        b1.clicked.connect(self._calib_apply)
+        b2 = QPushButton(T("Guardar permanente…"))
+        b2.clicked.connect(self._calib_save)
+        b3 = QPushButton(T("Restaurar valores originales…"))
+        b3.clicked.connect(self._calib_restore)
+        for b in (b1, b2, b3):
+            acts.addWidget(b)
+        acts.addStretch(1)
+        v.addLayout(acts)
+        note = QLabel(T("La calibración la aplica el sistema (kernel/udev), así que la respetan los juegos nativos, "
+                        "Wine/Proton y los emuladores. Steam Input usa su propia configuración."))
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#9aa3ad;")
+        v.addWidget(note)
+        self.tabs.addTab(w, T("Calibración"))
+
+    def _stick_axes(self):
+        pad = self.current
+        axes = []
+        if pad.left:
+            axes += list(pad.left)
+        if pad.right:
+            axes += list(pad.right)
+        return axes
+
+    def _fill_calib_tab(self):
+        pad = self.current
+        self.cal = {code: {} for code in self._stick_axes()}
+        if pad.left:
+            self.sp_dz_l.setValue(round(pad.deadzone(pad.left[0]) * 100))
+        self.sp_dz_l.setEnabled(bool(pad.left))
+        if pad.right:
+            self.sp_dz_r.setValue(round(pad.deadzone(pad.right[0]) * 100))
+        self.sp_dz_r.setEnabled(bool(pad.right))
+        self.lbl_calib.setText("")
+        self._calib_table()
+
+    def _calib_table(self):
+        pad = self.current
+        axes = self._stick_axes()
+        self.tbl_cal.setRowCount(len(axes))
+        for i, code in enumerate(axes):
+            ai = pad.absinfo[code]
+            c = self.cal.get(code, {})
+            half = (ai.max - ai.min) / 2 or 1
+            orig = pad.original_absinfo[code]       # la deriva se mide contra los valores de fábrica
+            mid = (orig.max + orig.min) / 2
+            ohalf = (orig.max - orig.min) / 2 or 1
+            vals = [
+                f"{code_name(e.EV_ABS, code)} ({T(pad.axis_role.get(code, ''))})",
+                str(c.get("lo", "—")), str(c.get("hi", "—")),
+                f"{c['center']:.0f}" if "center" in c else "—",
+                f"±{c['noise']:.0f}" if "noise" in c else "—",
+                f"{(c['center'] - mid) / ohalf * 100:+.1f} %" if "center" in c else "—",
+                f"{ai.flat / half * 100:.1f} %",
+            ]
+            for j, val in enumerate(vals):
+                item = QTableWidgetItem(val)
+                if j == 5 and "center" in c and abs((c["center"] - mid) / ohalf) > 0.05:
+                    item.setForeground(QBrush(COL_WARN))
+                self.tbl_cal.setItem(i, j, item)
+
+    def _calib_listener(self, pad):
+        st = self.calib_state
+        if not st:
+            return
+        for code in st["axes"]:
+            val = pad.abs.get(code)
+            if val is None:
+                continue
+            if st["mode"] == "rest":
+                st["samples"][code].append(val)
+            else:
+                st["lo"][code] = min(st["lo"][code], val)
+                st["hi"][code] = max(st["hi"][code], val)
+
+    def _calib_start(self, mode, secs):
+        pad = self.current
+        axes = self._stick_axes()
+        if not axes:
+            return
+        self.calib_state = dict(mode=mode, end=time.time() + secs, secs=secs, axes=axes,
+                                samples={c: [pad.abs.get(c, 0)] for c in axes},
+                                lo={c: pad.abs.get(c, 0) for c in axes},
+                                hi={c: pad.abs.get(c, 0) for c in axes})
+        if self._calib_listener not in pad.listeners:
+            pad.listeners.append(self._calib_listener)
+        self.btn_rest.setEnabled(False)
+        self.btn_range.setEnabled(False)
+        self._calib_progress()
+        QTimer.singleShot(int(secs * 1000) + 50, self._calib_end)
+
+    def _calib_progress(self):
+        st = self.calib_state
+        left = max(0.0, st["end"] - time.time())
+        msg = T("No toques los sticks…") if st["mode"] == "rest" else T("Gira los sticks en círculos completos…")
+        self.lbl_calib.setText(f"<b>{msg}</b>  {left:.1f} s")
+
+    def _calib_end(self):
+        st, pad = self.calib_state, self.current
+        self.calib_state = None
+        if pad and self._calib_listener in pad.listeners:
+            pad.listeners.remove(self._calib_listener)
+        self.btn_rest.setEnabled(True)
+        self.btn_range.setEnabled(True)
+        if not st or not pad:
+            return
+        if st["mode"] == "rest":
+            for code in st["axes"]:
+                s = st["samples"][code]
+                center = sum(s) / len(s)
+                self.cal[code].update(center=center, noise=max(abs(x - center) for x in s))
+            # zona muerta recomendada = deriva + ruido, con margen
+            for stick, spin in ((pad.left, self.sp_dz_l), (pad.right, self.sp_dz_r)):
+                if not stick:
+                    continue
+                rec = 0.0
+                for code in stick:
+                    ai = pad.absinfo[code]
+                    half = (ai.max - ai.min) / 2 or 1
+                    c = self.cal[code]
+                    rec = max(rec, (abs(c["center"] - (ai.max + ai.min) / 2) + c["noise"]) / half)
+                spin.setValue(int(min(25, max(3, round(rec * 125)))))
+            self.lbl_calib.setText(T("✔ Reposo medido. Zona muerta recomendada ajustada abajo."))
+        else:
+            for code in st["axes"]:
+                self.cal[code].update(lo=st["lo"][code], hi=st["hi"][code])
+            self.lbl_calib.setText(T("✔ Recorrido medido."))
+        self._calib_table()
+
+    def _calib_values(self):
+        """Calcula {code: (min, max, flat)} a partir de las mediciones y la zona muerta elegida."""
+        pad = self.current
+        out = {}
+        for stick, pct in ((pad.left, self.sp_dz_l.value()), (pad.right, self.sp_dz_r.value())):
+            if not stick:
+                continue
+            for code in stick:
+                ai = pad.original_absinfo[code]
+                c = self.cal.get(code, {})
+                lo, hi = c.get("lo", ai.min), c.get("hi", ai.max)
+                if "lo" in c and hi - lo < (ai.max - ai.min) * 0.3:
+                    lo, hi = ai.min, ai.max          # medición incompleta: se ignora
+                center = c.get("center", (lo + hi) / 2)
+                # el lado más corto define el 100 %: así el stick llega al tope en las dos direcciones
+                half = min(center - lo, hi - center)
+                if half <= 0:
+                    half = (hi - lo) / 2 or 1
+                out[code] = (round(center - half), round(center + half), round(half * pct / 100))
+        return out
+
+    def _calib_apply(self, silent=False):
+        pad = self.current
+        try:
+            for code, (mn, mx, flat) in self._calib_values().items():
+                pad.dev.set_absinfo(code, min=mn, max=mx, flat=flat)
+        except OSError as ex:
+            QMessageBox.warning(self, APP_NAME, T("No se pudo aplicar la calibración:") + f"\n{ex}")
+            return False
+        pad.refresh_absinfo()
+        self._fill_test_tab()
+        self._calib_table()
+        if not silent:
+            self.lbl_calib.setText(T("✔ Calibración aplicada (hasta desconectar el mando)."))
+        return True
+
+    def _load_calib(self):
+        return self._load_json(CALIB_FILE)
+
+    @staticmethod
+    def _load_json(path):
+        try:
+            return json.load(open(path))
+        except (OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def hwdb_text(calib):
+        lines = ["# Generado por PadLab: calibración de mandos. No editar a mano.", ""]
+        for key, entry in sorted(calib.items()):
+            vid, pid = key.split(":")
+            lines.append(f"# {entry.get('name', '')}")
+            lines.append(f"evdev:input:b*v{vid.upper()}p{pid.upper()}*")
+            for code, (mn, mx, flat) in sorted(entry["axes"].items(), key=lambda kv: int(kv[0])):
+                lines.append(f" EVDEV_ABS_{int(code):02X}={mn}:{mx}:::{flat}")
+            lines.append("")
+        return "\n".join(lines)
+
+    def _write_hwdb(self, calib):
+        content = self.hwdb_text(calib) if calib else None
+        return run_as_root({HWDB_FILE: content},
+                           "systemd-hwdb update && udevadm trigger --subsystem-match=input --action=change")
+
+    def _calib_save(self):
+        pad = self.current
+        if not self._calib_apply(silent=True):
+            return
+        calib = dict(self.calib)
+        calib[pad.key_id] = {"name": pad.name,
+                             "axes": {str(c): list(v) for c, v in self._calib_values().items()}}
+        ok, msg = self._write_hwdb(calib)
+        if not ok:
+            QMessageBox.warning(self, APP_NAME, T("No se guardó de forma permanente:") + f"\n{msg}")
+            return
+        self.calib = calib
+        os.makedirs(CONF_DIR, exist_ok=True)
+        json.dump(calib, open(CALIB_FILE, "w"), indent=2)
+        self.lbl_calib.setText(T("✔ Calibración guardada de forma permanente para este modelo de mando."))
+
+    def _calib_restore(self):
+        pad = self.current
+        try:
+            for code, ai in pad.original_absinfo.items():
+                pad.dev.set_absinfo(code, min=ai.min, max=ai.max, flat=ai.flat, fuzz=ai.fuzz)
+        except OSError:
+            pass
+        pad.refresh_absinfo()
+        if pad.key_id in self.calib:
+            calib = {k: v for k, v in self.calib.items() if k != pad.key_id}
+            ok, msg = self._write_hwdb(calib)
+            if not ok:
+                QMessageBox.warning(self, APP_NAME, T("No se pudo quitar la calibración guardada:") + f"\n{msg}")
+                return
+            self.calib = calib
+            os.makedirs(CONF_DIR, exist_ok=True)
+            json.dump(calib, open(CALIB_FILE, "w"), indent=2)
+            QMessageBox.information(self, APP_NAME, T("Se quitó la calibración guardada.\n"
+                                                      "Desconecta y vuelve a conectar el mando para volver a los "
+                                                      "valores de fábrica."))
+        self._fill_calib_tab()
+        self._fill_test_tab()
+
+    # -------------------------------------------------------- pestaña Información
+    def _build_info_tab(self):
+        w = QWidget()
+        self.info_form = QFormLayout(w)
+        self.info_form.setLabelAlignment(Qt.AlignRight)
+        self.info_labels = {}
+        for key in ("Nombre", "Tipo detectado", "Fabricante", "VID:PID", "Conexión", "Driver",
+                    "Nodo evdev", "Nodo joystick", "Botones", T("Ejes"), "Vibración", "Batería",
+                    "Calibración guardada"):
+            lbl = QLabel()
+            lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.info_labels[key] = lbl
+            self.info_form.addRow(f"<b>{T(key)}:</b>", lbl)
+        self.tabs.addTab(w, T("Información"))
+
+    def _fill_info_tab(self):
+        pad = self.current
+        conn = {e.BUS_USB: T("USB (cable o dongle)"), e.BUS_BLUETOOTH: "Bluetooth"}.get(pad.bus, f"bus {pad.bus}")
+        info = describe_node(pad.path)
+        vals = {
+            "Nombre": pad.name,
+            "Tipo detectado": T(FAMILIES[pad.auto_family]) + (
+                "" if self.cb_family.currentData() == "auto"
+                else "  " + T("(mostrando estilo {x})", x=T(FAMILIES[self.family()]))),
+            "Fabricante": T(VENDORS.get(pad.vid, "Desconocido")),
+            "VID:PID": pad.key_id,
+            "Conexión": conn,
+            "Driver": pad.driver + ("  " + T("(modo X-input)") if pad.driver == "xpad" else
+                                    "  " + T("(modo D-input / HID genérico)") if pad.driver == "hid-generic" else ""),
+            "Nodo evdev": pad.path,
+            "Nodo joystick": ", ".join(f"/dev/input/{j}" for j in info["js_visible"]) or "—",
+            "Botones": str(len(pad.keys)),
+            T("Ejes"): str(len(pad.absinfo)),
+            "Vibración": T("Sí") if pad.can_rumble else T("No"),
+            "Batería": battery_info(pad.event),
+            "Calibración guardada": T("Sí") if pad.key_id in self.calib else T("No"),
+        }
+        for k, v in vals.items():
+            self.info_labels[k].setText(v)
+
+    # -------------------------------------------------------- pestaña Diagnóstico
+    def _build_diag_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        txt = QLabel(T(
+            "Dispositivos que el sistema trata como <b>mando de juegos</b>. A veces aparatos que no lo son "
+            "(luces RGB de la placa, teclados, ratones) se registran como joystick, y los juegos los toman "
+            "como “mando 1” en lugar del tuyo."))
+        txt.setWordWrap(True)
+        v.addWidget(txt)
+        self.tbl_diag = QTableWidget(0, 4)
+        self.tbl_diag.setHorizontalHeaderLabels([T(x) for x in ("Dispositivo", "Nodo", "Estado", "Lectura")])
+        self.tbl_diag.verticalHeader().hide()
+        self.tbl_diag.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_diag.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl_diag.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tbl_diag.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch)
+        v.addWidget(self.tbl_diag, 1)
+        row = QHBoxLayout()
+        b1 = QPushButton(T("Actualizar"))
+        b1.clicked.connect(self._refresh_diag)
+        self.btn_hide = QPushButton(T("Ocultar a los juegos el dispositivo seleccionado…"))
+        self.btn_hide.clicked.connect(self._hide_device)
+        row.addWidget(b1)
+        row.addWidget(self.btn_hide)
+        row.addStretch(1)
+        v.addLayout(row)
+        self.tabs.addTab(w, T("Diagnóstico"))
+        return w
+
+    def _refresh_diag(self):
+        rows = []
+        for path in sorted(glob.glob("/dev/input/event*"), key=lambda p: int(p.rsplit("event", 1)[1])):
+            d = describe_node(path)
+            if not (d["is_gamepad"] or d["is_joystick"] or d["js"]):
+                continue
+            if d.get("is_virtual"):
+                st = T("🎮 Mando Xbox virtual de PadLab (lo que ven los juegos)")
+            elif any(d["path"] == p for p in self.hidden):
+                st = T("🔒 Mando real oculto a los juegos (se usa el virtual)")
+            elif d["suspicious"]:
+                st = T("⚠ Se hace pasar por mando (los juegos pueden confundirse)")
+            elif d["hidden"]:
+                st = T("✔ No es un mando; ya está oculto a los juegos")
+            elif d["is_gamepad"]:
+                st = T("🎮 Mando")
+            else:
+                st = T("Joystick / otro control")
+            js = ", ".join(d["js_visible"])
+            rows.append((d, st, f"{d['event']}" + (f" · {js}" if js else "")))
+        self.diag_rows = [r[0] for r in rows]
+        self.tbl_diag.setRowCount(len(rows))
+        for i, (d, st, node) in enumerate(rows):
+            for j, val in enumerate((d["name"], node, st, T("Sí") if d["readable"] else T("Sin permiso"))):
+                item = QTableWidgetItem(val)
+                if j == 2 and d["suspicious"]:
+                    item.setForeground(QBrush(COL_WARN))
+                self.tbl_diag.setItem(i, j, item)
+        sus =[r for r in self.diag_rows if r["suspicious"]]
+        self.tabs.setTabText(self.tabs.indexOf(self.diag_tab), T("Diagnóstico") + (" ⚠" if sus else ""))
+
+    def _hide_device(self):
+        row = self.tbl_diag.currentRow()
+        if row < 0 or row >= len(getattr(self, "diag_rows", [])):
+            QMessageBox.information(self, APP_NAME, T("Selecciona primero un dispositivo de la lista."))
+            return
+        d = self.diag_rows[row]
+        if d["is_gamepad"] and not d["suspicious"]:
+            if QMessageBox.question(self, APP_NAME, T("“{name}” parece un mando real. "
+                                                      "¿Seguro que quieres ocultarlo a los juegos?", name=d["name"])
+                                    ) != QMessageBox.Yes:
+                return
+        name = d["name"].replace("\\", "\\\\").replace('"', '\\"')
+        rule = (f'# Creado por PadLab: "{d["name"]}" se registraba como mando de juegos\n'
+                f'SUBSYSTEM=="input", ATTRS{{name}}=="{name}", ENV{{ID_INPUT_JOYSTICK}}=""\n'
+                f'SUBSYSTEM=="input", KERNEL=="js[0-9]*", ATTRS{{name}}=="{name}", MODE="0000", '
+                f'RUN+="/bin/rm -f /dev/input/%k"\n'
+                f'SUBSYSTEM=="input", KERNEL=="event[0-9]*", ATTRS{{name}}=="{name}", MODE="0000"\n')
+        slug = "".join(ch if ch.isalnum() else "-" for ch in d["name"].lower()).strip("-")[:40] or "device"
+        dest = HIDE_RULE_FMT.format(slug)
+        if QMessageBox.question(
+                self, APP_NAME,
+                T("Se creará la regla <code>{dest}</code> para que “{name}” deje de verse como mando.<br><br>"
+                  "No afecta a su función normal (por ejemplo, las luces RGB siguen funcionando).<br>"
+                  "Para deshacerlo, borra ese archivo. ¿Continuar?", dest=dest, name=d["name"])) != QMessageBox.Yes:
+            return
+        ok, msg = run_as_root({dest: rule},
+                              "udevadm control --reload-rules && udevadm trigger --subsystem-match=input --action=change")
+        if ok:
+            QMessageBox.information(self, APP_NAME, T("Listo. Si algún juego ya estaba abierto, reinícialo."))
+        else:
+            QMessageBox.warning(self, APP_NAME, T("No se pudo crear la regla:") + f"\n{msg}")
+        QTimer.singleShot(800, self._refresh_diag)
+
+
+def app_icon():
+    icon = QIcon.fromTheme("padlab")
+    if icon.isNull():
+        local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "padlab.svg")
+        icon = QIcon(local) if os.path.exists(local) else QIcon.fromTheme("input-gaming")
+    return icon
+
+
+_SYSTEM_STYLE = {}
+
+
+def apply_theme(key):
+    """'system' = como el escritorio; 'light' / 'dark' = paleta propia sobre el estilo Fusion."""
+    app = QApplication.instance()
+    if not _SYSTEM_STYLE:
+        _SYSTEM_STYLE.update(style=app.style().name(), palette=QPalette(app.palette()))
+    if key not in ("light", "dark"):
+        app.setStyle(_SYSTEM_STYLE["style"])
+        app.setPalette(_SYSTEM_STYLE["palette"])
+        return
+    app.setStyle("Fusion")
+    c = THEMES[key]
+    pal = QPalette()
+    for role, color in ((QPalette.Window, c["window"]), (QPalette.WindowText, c["text"]),
+                        (QPalette.Base, c["base"]), (QPalette.AlternateBase, c["alt"]),
+                        (QPalette.Text, c["text"]), (QPalette.Button, c["button"]),
+                        (QPalette.ButtonText, c["text"]), (QPalette.ToolTipBase, c["base"]),
+                        (QPalette.ToolTipText, c["text"]), (QPalette.Highlight, c["highlight"]),
+                        (QPalette.HighlightedText, "#ffffff"), (QPalette.Link, c["highlight"]),
+                        (QPalette.PlaceholderText, c["dim"])):
+        pal.setColor(role, QColor(color))
+    for role in (QPalette.WindowText, QPalette.Text, QPalette.ButtonText):
+        pal.setColor(QPalette.Disabled, role, QColor(c["dim"]))
+    app.setPalette(pal)
+
+
+THEMES = {
+    "light": dict(window="#f3f4f6", base="#ffffff", alt="#eef0f3", text="#1f2328", button="#e6e9ed",
+                  highlight="#2f8fd0", dim="#8a929c"),
+    "dark": dict(window="#2a2d32", base="#202327", alt="#272a2f", text="#eceff4", button="#353940",
+                 highlight="#3daee9", dim="#7f8892"),
+}
+
+
+def main():
+    global LANG
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationVersion(APP_VERSION)
+    app.setDesktopFileName("padlab")
+    app.setWindowIcon(app_icon())
+
+    # instancia única: si PadLab ya está abierto (por ejemplo en la bandeja), se muestra ese y se sale
+    probe = QLocalSocket()
+    probe.connectToServer(SERVER_NAME)
+    if probe.waitForConnected(300):
+        probe.disconnectFromServer()
+        return
+
+    settings = QSettings("padlab", "padlab")
+    lang = settings.value("lang", "auto")
+    LANG = lang if lang in ("es", "en") else ("es" if QLocale.system().name().startswith("es") else "en")
+    tr = QTranslator(app)                       # botones estándar de Qt (Sí/No, Cancelar…)
+    if tr.load(f"qtbase_{LANG}", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+        app.installTranslator(tr)
+    apply_theme(settings.value("theme", "system"))
+
+    win = Main()
+    start_hidden = "--tray" in sys.argv and win.tray is not None
+    app.setQuitOnLastWindowClosed(win.tray is None)
+    if not start_hidden:
+        win.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()

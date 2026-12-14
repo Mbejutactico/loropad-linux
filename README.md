@@ -1,0 +1,135 @@
+# PadLab
+
+**[Español](#español) · [English](#english)**
+
+Probar, calibrar y diagnosticar mandos de juego en Linux: **genéricos, PlayStation, Xbox, Nintendo** y cualquier mando que reconozca el kernel.
+
+> Proyecto **no oficial**. No está afiliado a Sony, Microsoft ni Nintendo; sus nombres y marcas pertenecen a sus dueños y se usan solo para identificar mandos compatibles.
+>
+> **Unofficial** project, not affiliated with Sony, Microsoft or Nintendo. Their names and trademarks belong to their owners and are used only to identify compatible controllers.
+
+<!-- Agrega capturas en screenshots/ y descomenta:
+![PadLab](screenshots/prueba.png)
+-->
+
+---
+
+## Español
+
+### Funciones
+
+**🎮 Prueba**
+- Dibujo del mando que reacciona en vivo: botones, cruceta, sticks (con su clic) y gatillos con porcentaje
+- **Cuatro diseños** según el mando detectado, con la distribución de cada tipo:
+  - *Estilo PlayStation*: sticks simétricos, panel táctil, **✕ ○ □ △**
+  - *Estilo Xbox*: sticks desplazados, botón guía arriba, **A B X Y**
+  - *Estilo Nintendo*: **− +** redondos, botón de captura, **B A Y X**
+  - *Clásico* para mandos genéricos
+- **Mandos profesionales**: si el mando tiene paletas traseras o botones extra, aparece una **vista trasera** con las paletas (P1–P4, L4/L5/R4/R5, GL/GR según el estilo), los botones extra y el **perfil activo**. Las paletas se ven cuando el driver las informa con los códigos estándar de Linux 6.17+ (`BTN_GRIP*`); si el firmware las reasigna a otro botón, el sistema solo ve ese botón
+- Muestra el nombre del mando conectado y deja elegir el **color del cuerpo** (oscuro, claro, rojo, azul, verde, morado)
+- **Cinco acabados** para el dibujo: *Relieve* (3D con brillos y sombras), *Plano técnico* (estilo plano de ingeniería con líneas que brillan), *Retro* (carcasa crema con franja de color), *Translúcido* (carcasa de vidrio con el circuito a la vista) y *Plano*
+- Los dibujos son diseños propios de PadLab: no reproducen ningún mando comercial
+- Lista de todos los ejes con su valor en bruto y de todos los botones, incluso en mandos genéricos (modo D-input) con botones no estándar
+- Prueba de **vibración**: motor fuerte, débil o ambos
+- **Frecuencia de reporte** del mando (Hz)
+
+**🎮➜🟢 Mando Xbox virtual**
+- Convierte **cualquier mando** (genérico, PlayStation, Nintendo…) en un **mando de Xbox 360 virtual**, como hace Steam Input pero sin Steam
+- Para juegos **fuera de Steam**: Wine/Proton, Lutris, Heroic, Bottles, emuladores y juegos nativos
+- **Asistente para asignar botones** en mandos genéricos (modo D-input): presionas cada botón y listo
+- Aplica la calibración y zona muerta de PadLab, y **reenvía la vibración** de los juegos a tu mando
+- Puede **ocultar el mando real** a los juegos para que no vean dos mandos
+- Mantén PadLab abierto mientras juegas. Los sensores de movimiento no se copian al mando virtual
+
+**🎯 Calibración**
+- Mide la **deriva** (drift) de los sticks en reposo y el ruido
+- Mide el **recorrido** real de cada stick
+- Recomienda una **zona muerta** y la muestra en el dibujo (círculo naranja)
+- **Aplicar ahora** (hasta desconectar el mando) o **guardar permanente** (lo aplica el sistema cada vez que lo conectas)
+- La aplica el kernel, así que la respetan los juegos nativos, Wine/Proton y emuladores
+
+**ℹ️ Información**
+- Modelo, fabricante, VID:PID, conexión (USB / Bluetooth), **driver** en uso y modo (X-input / D-input), nodos, vibración y **batería** (si el mando la informa)
+
+**🌙 Segundo plano, idiomas y temas**
+- Al cerrar la ventana, PadLab **sigue funcionando junto al reloj** (bandeja del sistema): clic para abrirlo, clic derecho para activar el mando virtual o **salir**
+- Puede **iniciarse con la PC**, directo en segundo plano, y **activar el mando virtual automáticamente** al conectar un mando
+- **Español e inglés** (detecta el idioma del sistema)
+- Tema **claro**, **oscuro** o **como el escritorio**
+
+**🩺 Diagnóstico**
+- Detecta dispositivos que **se hacen pasar por mando** (por ejemplo, controladores de luces RGB de algunas placas madre) y que hacen que los juegos tomen el dispositivo equivocado como “mando 1”
+- Los oculta a los juegos con un clic, sin afectar su función normal
+- Avisa si no hay permisos para leer un mando
+
+### Requisitos
+
+- Linux con systemd (Arch/CachyOS/Manjaro, Ubuntu/Debian/Mint, Fedora, openSUSE…)
+- Python 3, PySide6 y python-evdev: el instalador los instala solo
+- `pkexec` (polkit) para los cambios permanentes; viene en casi todos los escritorios
+
+### Instalación
+
+```bash
+git clone https://github.com/Mbejutactico/padlab-linux.git
+cd padlab-linux
+bash install.sh
+```
+
+Busca **PadLab** en el menú de aplicaciones o ejecuta `padlab`.
+
+> Si tu terminal usa **fish**, ejecuta igual `bash install.sh`.
+
+### Preguntas frecuentes
+
+**Mi mando no aparece.** Mira la pestaña *Diagnóstico*. Si dice *Sin permiso*, agrega tu usuario al grupo `input` (`sudo usermod -aG input $USER`) y vuelve a iniciar sesión. Si no aparece en absoluto, el kernel no lo reconoce: prueba otro cable o modo (muchos mandos cambian de modo manteniendo un botón al conectarlos).
+
+**Los botones no coinciden con mi mando.** Cambia *Estilo de botones* arriba a la derecha.
+
+**¿El mando Xbox virtual funciona en Wine, Lutris o emuladores?** Sí: es un dispositivo real del sistema que se presenta como un mando de Xbox 360, el tipo de mando que todos reconocen. Si un emulador o juego sigue viendo tu mando original, activa *Ocultar el mando real*.
+
+**¿Por qué pide mi contraseña?** La primera vez, para permitir crear mandos virtuales (`/dev/uinput`), y al activar el modo, para ocultar el mando real a los juegos. PadLab nunca se ejecuta como administrador: solo esos comandos puntuales.
+
+**¿La calibración afecta a Steam?** No: Steam Input usa su propia configuración de mandos.
+
+**¿Cómo deshago una calibración guardada?** Pestaña *Calibración → Restaurar valores originales* y reconecta el mando.
+
+**¿Cómo deshago un dispositivo ocultado?** Borra su archivo en `/etc/udev/rules.d/61-padlab-hide-*.rules`.
+
+> La calibración permanente se guarda por **modelo** de mando (VID:PID): si tienes dos mandos iguales, se aplica a ambos.
+
+### Desinstalación
+
+```bash
+bash uninstall.sh
+```
+
+Te pregunta si también quieres quitar las calibraciones guardadas y los dispositivos ocultados.
+
+---
+
+## English
+
+**PadLab** lets you test, calibrate and troubleshoot game controllers on Linux — generic, PlayStation, Xbox, Nintendo and anything the kernel recognizes. *Interface in English and Spanish (follows your system language).*
+
+- **Test:** live controller drawing (buttons, d-pad, sticks, analog triggers) with five finishes (raised 3D, blueprint, retro, translucent, flat) and six colors, raw axes and buttons list, rumble test, report rate
+- **Calibrate:** measure stick drift and range, set dead zones, apply for the session or permanently (via udev hwdb, so native games, Wine/Proton and emulators honor it)
+- **Info:** model, vendor, VID:PID, connection, kernel driver and mode (X-input/D-input), battery
+- **Virtual Xbox controller:** turn any controller into a virtual Xbox 360 pad (like Steam Input, without Steam) for Wine/Proton, Lutris, Heroic and emulators, with a button-mapping wizard for generic pads and rumble passthrough
+- **Background mode:** keeps running in the system tray when you close the window; can start with your session and turn the virtual controller on automatically
+- **Spanish and English** interface, **light / dark / system** themes
+- **Diagnose:** detect devices that pretend to be joysticks (e.g. some motherboard RGB controllers) and hide them from games with one click
+
+```bash
+git clone https://github.com/Mbejutactico/padlab-linux.git
+cd padlab-linux
+bash install.sh      # bash uninstall.sh to remove
+```
+
+Requires Python 3, PySide6, python-evdev (installed automatically) and polkit for permanent changes.
+
+---
+
+## Licencia / License
+
+[MIT](LICENSE)
