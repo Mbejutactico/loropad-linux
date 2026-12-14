@@ -8,9 +8,20 @@ Probar, calibrar y diagnosticar mandos de juego en Linux: **genéricos, PlayStat
 >
 > **Unofficial** project, not affiliated with Sony, Microsoft or Nintendo. Their names and trademarks belong to their owners and are used only to identify compatible controllers.
 
-<!-- Agrega capturas en screenshots/ y descomenta:
-![PadLab](screenshots/prueba.png)
--->
+![PadLab — prueba del mando](screenshots/prueba.png)
+
+<details>
+<summary><b>Más capturas / More screenshots</b></summary>
+
+| Mando Xbox virtual | Calibración |
+|---|---|
+| ![Mando Xbox virtual](screenshots/xbox-virtual.png) | ![Calibración](screenshots/calibracion.png) |
+| **Diagnóstico** | **Información** |
+| ![Diagnóstico](screenshots/diagnostico.png) | ![Información](screenshots/informacion.png) |
+| **Ajustes** | |
+| ![Ajustes](screenshots/ajustes.png) | |
+
+</details>
 
 ---
 
