@@ -78,6 +78,16 @@ ROLE_CODES = dict(south=e.BTN_SOUTH, east=e.BTN_EAST, west=e.BTN_WEST, north=e.B
                   start=e.BTN_START, mode=e.BTN_MODE, thumbl=e.BTN_THUMBL, thumbr=e.BTN_THUMBR)
 CODE_ROLE = {v: k for k, v in ROLE_CODES.items()}
 
+# El driver xpad (mandos tipo Xbox) envía X e Y según la LETRA, no según la posición:
+# la Y (arriba) llega como BTN_Y = 0x134 (mismo número que BTN_WEST) y la X (izquierda) como
+# BTN_X = 0x133 (mismo número que BTN_NORTH). Los demás drivers siguen la posición (spec del kernel).
+LETTER_ORDER_DRIVERS = ("xpad", "xpadneo")
+XPAD_ROLE_CODES = dict(ROLE_CODES, north=e.BTN_Y, west=e.BTN_X)
+
+
+def role_codes_for(driver):
+    return dict(XPAD_ROLE_CODES) if driver in LETTER_ORDER_DRIVERS else dict(ROLE_CODES)
+
 GAMEPAD_BTN_RANGE = range(0x120, 0x140)        # BTN_JOYSTICK (0x120) … BTN_THUMBR (0x13e)
 DPAD_BTNS = (e.BTN_DPAD_UP, e.BTN_DPAD_DOWN, e.BTN_DPAD_LEFT, e.BTN_DPAD_RIGHT)
 INPUT_PROP_ACCELEROMETER = 6
@@ -319,13 +329,14 @@ EN = {
 }
 
 
-def code_name(etype, code):
+def code_name(etype, code, letters=False):
     if etype == e.EV_KEY and code in EXTRA_NAMES:
         return EXTRA_NAMES[code]
     table = {e.EV_KEY: {**e.KEY, **e.BTN}, e.EV_ABS: e.ABS}.get(etype, {})
     n = table.get(code, f"0x{code:x}")
     if isinstance(n, (list, tuple)):
-        prefer = [x for x in n if x.startswith(("BTN_SOUTH", "BTN_EAST", "BTN_NORTH", "BTN_WEST"))]
+        names = ("BTN_A", "BTN_B", "BTN_X", "BTN_Y") if letters else ("BTN_SOUTH", "BTN_EAST", "BTN_NORTH", "BTN_WEST")
+        prefer = [x for x in n if x in names]
         n = prefer[0] if prefer else n[0]
     return n
 
@@ -481,6 +492,9 @@ class Pad:
         self.bus = self.dev.info.bustype
         self.driver = sys_driver(self.event)
         self.auto_family = detect_family(self.vid, self.name, self.driver)
+        self.role_codes = role_codes_for(self.driver)
+        self.code_role = {v: k for k, v in self.role_codes.items()}
+        self.letter_names = self.driver in LETTER_ORDER_DRIVERS
         caps = self.dev.capabilities(absinfo=True)
         self.keys = sorted(caps.get(e.EV_KEY, []))
         self.absinfo = {code: ai for code, ai in caps.get(e.EV_ABS, [])}
@@ -657,7 +671,7 @@ def uinput_ready():
 def default_mapping(pad):
     """Mapeo rol -> código. Mandos estándar: directo. Genéricos: una suposición (mejor usar el asistente)."""
     if pad.standard_buttons:
-        return {r: ROLE_CODES[r] for r in VIRTUAL_ROLES if ROLE_CODES[r] in pad.keys}
+        return {r: pad.role_codes[r] for r in VIRTUAL_ROLES if pad.role_codes[r] in pad.keys}
     generic = [c for c in pad.keys if c in GAMEPAD_BTN_RANGE]
     order = ("south", "east", "west", "north", "tl", "tr", "tl2", "tr2", "select", "start", "thumbl", "thumbr", "mode")
     return dict(zip(order, generic))
@@ -668,7 +682,7 @@ class VirtualXbox:
     STICK = evdev.AbsInfo(0, -32768, 32767, 16, 128, 0)
     TRIG = evdev.AbsInfo(0, 0, 255, 0, 0, 0)
     HAT = evdev.AbsInfo(0, -1, 1, 0, 0, 0)
-    KEYS = [ROLE_CODES[r] for r in VIRTUAL_ROLES if r not in ("tl2", "tr2")]
+    KEYS = [XPAD_ROLE_CODES[r] for r in VIRTUAL_ROLES if r not in ("tl2", "tr2")]
 
     def __init__(self, pad, mapping, grab=True):
         self.pad, self.map = pad, dict(mapping)
@@ -721,7 +735,7 @@ class VirtualXbox:
             if r in ("tl2", "tr2"):
                 continue
             code = self.map.get(r)
-            out[(e.EV_KEY, ROLE_CODES[r])] = int(code is not None and code in pad.pressed)
+            out[(e.EV_KEY, XPAD_ROLE_CODES[r])] = int(code is not None and code in pad.pressed)
         lx, ly = self._stick(pad.left)
         rx, ry = self._stick(pad.right)
         hx, hy = pad.dpad()
@@ -899,7 +913,7 @@ class PadView(QWidget):
         self.update()
 
     def _pressed(self, role):
-        return self.pad is not None and ROLE_CODES[role] in self.pad.pressed
+        return self.pad is not None and self.pad.role_codes[role] in self.pad.pressed
 
     # ------------------------------------------------------------------ dibujo
     def paintEvent(self, _):
@@ -1880,8 +1894,8 @@ class Main(QMainWindow):
         self.btn_labels = {}
         lab = labels(fam)
         for i, code in enumerate(pad.keys):
-            role = CODE_ROLE.get(code)
-            text = f"{lab[role]}  ·  {code_name(e.EV_KEY, code)}" if role else code_name(e.EV_KEY, code)
+            role = pad.code_role.get(code)
+            text = f"{lab[role]}  ·  {code_name(e.EV_KEY, code, pad.letter_names)}" if role else code_name(e.EV_KEY, code, pad.letter_names)
             if code == e.BTN_Z and fam == "nintendo":
                 text = T("Captura") + f"  ·  {code_name(e.EV_KEY, code)}"
             if code in GRIP_BTNS:
@@ -1893,7 +1907,7 @@ class Main(QMainWindow):
             w = QLabel(text)
             w.setAlignment(Qt.AlignCenter)
             w.setMinimumHeight(26)
-            w.setToolTip(f"{text}  ({code_name(e.EV_KEY, code)})" if code_name(e.EV_KEY, code) not in text else text)
+            w.setToolTip(f"{text}  ({code_name(e.EV_KEY, code, pad.letter_names)})" if code_name(e.EV_KEY, code, pad.letter_names) not in text else text)
             w.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             self.btn_labels[code] = w
             self.btn_grid.addWidget(w, i // 2, i % 2)
@@ -2220,8 +2234,8 @@ class Main(QMainWindow):
             elif code is None:
                 src = T("— sin asignar —")
             else:
-                r = CODE_ROLE.get(code)
-                src = (f"{lab[r]}  ·  " if r and pad.standard_buttons else "") + code_name(e.EV_KEY, code)
+                r = pad.code_role.get(code)
+                src = (f"{lab[r]}  ·  " if r and pad.standard_buttons else "") + code_name(e.EV_KEY, code, pad.letter_names)
             self.tbl_map.setItem(i, 1, QTableWidgetItem(src))
 
     def _virtual_toggle(self):
