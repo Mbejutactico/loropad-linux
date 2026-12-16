@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "PadLab"
-APP_VERSION = "0.2.0"
+APP_VERSION = "0.2.1"
 APP_URL = "https://github.com/Mbejutactico/padlab-linux"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "padlab")
 CALIB_FILE = os.path.join(CONF_DIR, "calibration.json")
@@ -304,6 +304,13 @@ EN = {
     "Mando Xbox virtual: conecta un mando": "Virtual Xbox controller: connect a controller",
     "{n} mando(s) conectado(s)": "{n} controller(s) connected", "sin mandos conectados": "no controllers connected",
     "Xbox virtual activo": "virtual Xbox on", "Mando conectado": "Controller connected",
+    "Mando desconectado": "Controller disconnected",
+    "El mando Xbox virtual sigue activo: reconecta el mando para seguir jugando.":
+        "The virtual Xbox controller is still on: reconnect the controller to keep playing.",
+    "Mando reconectado": "Controller reconnected",
+    "El mando Xbox virtual vuelve a responder.": "The virtual Xbox controller is responding again.",
+    "Xbox virtual esperando al mando": "virtual Xbox waiting for the controller",
+    "Apagar mando Xbox virtual en espera": "Turn off the waiting virtual Xbox controller",
     "PadLab sigue en segundo plano": "PadLab is still running in the background",
     "Haz clic en el ícono junto al reloj para abrirlo, o clic derecho → Salir.":
         "Click the icon next to the clock to open it, or right-click → Quit.",
@@ -734,6 +741,13 @@ class VirtualXbox:
     def values(self):
         pad = self.pad
         out = {}
+        if pad is None:                  # mando real desconectado: todo suelto y centrado
+            for r in VIRTUAL_ROLES:
+                if r not in ("tl2", "tr2"):
+                    out[(e.EV_KEY, XPAD_ROLE_CODES[r])] = 0
+            for code in (e.ABS_X, e.ABS_Y, e.ABS_RX, e.ABS_RY, e.ABS_Z, e.ABS_RZ, e.ABS_HAT0X, e.ABS_HAT0Y):
+                out[(e.EV_ABS, code)] = 0
+            return out
         for r in VIRTUAL_ROLES:
             if r in ("tl2", "tr2"):
                 continue
@@ -778,6 +792,8 @@ class VirtualXbox:
                     self.ui.end_erase(er)
                 elif ev.type == e.EV_FF and ev.code in self.effects:
                     s, w, ms = self.effects[ev.code]
+                    if self.pad is None:
+                        continue
                     if ev.value > 0:
                         self.pad.set_rumble(s, w, ms)
                     else:
@@ -785,19 +801,47 @@ class VirtualXbox:
         except (BlockingIOError, OSError):
             pass
 
+    def detach(self):
+        """El mando real se desconectó: el virtual SIGUE existiendo (el juego no lo pierde),
+        con todos los botones soltados y los sticks centrados, a la espera de que vuelva."""
+        pad = self.pad
+        if pad is None:
+            return
+        if self.on_report in pad.listeners:
+            pad.listeners.remove(self.on_report)
+        if self.grabbed:
+            try:
+                pad.dev.ungrab()
+            except (OSError, ValueError):
+                pass
+        self.grabbed = False
+        self.pad = None
+        self.on_report(None)
+
+    def attach(self, pad, mapping=None, grab=True):
+        """El mando real volvió: el mismo mando virtual vuelve a copiarlo."""
+        self.detach()
+        self.pad = pad
+        if mapping is not None:
+            self.map = dict(mapping)
+        if grab:
+            try:
+                pad.dev.grab()
+                self.grabbed = True
+            except OSError:
+                pass
+        pad.listeners.append(self.on_report)
+        self.on_report(pad)
+
     def close(self):
-        if self.on_report in self.pad.listeners:
-            self.pad.listeners.remove(self.on_report)
+        pad = self.pad
+        self.detach()
         try:
             self.notifier.setEnabled(False)
         except Exception:
             pass
-        if self.grabbed:
-            try:
-                self.pad.dev.ungrab()
-            except OSError:
-                pass
-        self.pad.set_rumble(0, 0, 0)
+        if pad is not None:
+            pad.set_rumble(0, 0, 0)
         try:
             self.ui.close()
         except Exception:
@@ -1627,6 +1671,7 @@ class Main(QMainWindow):
         self.current = None
         self.calib = self._load_calib()
         self.virtuals = {}        # path -> VirtualXbox activo
+        self.waiting = {}         # key_id -> VirtualXbox cuyo mando real se desconectó (sigue vivo)
         self.hidden = {}          # path -> nodos del mando real ocultados a los juegos
         self.mappings = self._load_json(MAPPINGS_FILE)
         self.quitting = False
@@ -1701,7 +1746,15 @@ class Main(QMainWindow):
         for path in list(self.pads):
             if path not in paths or self.pads[path].disconnected:
                 if path in self.virtuals:
-                    self.virtuals.pop(path).close()
+                    vx = self.virtuals.pop(path)
+                    vx.detach()
+                    old = self.waiting.pop(self.pads[path].key_id, None)
+                    if old:
+                        old.close()
+                    self.waiting[self.pads[path].key_id] = vx
+                    self.notify(T("Mando desconectado"),
+                                T("El mando Xbox virtual sigue activo: reconecta el mando para seguir jugando."))
+                    QTimer.singleShot(0, self._update_tray)
                 self.hidden.pop(path, None)
                 self.pads[path].close()
                 del self.pads[path]
@@ -1729,6 +1782,15 @@ class Main(QMainWindow):
         self._update_banner()
 
     def _on_pad_connected(self, pad):
+        vx = self.waiting.pop(pad.key_id, None)
+        if vx:                                  # vuelve a un mando virtual que seguía activo
+            vx.attach(pad, self._mapping_for(pad))
+            self.virtuals[pad.path] = vx
+            if self.chk_hide.isChecked() and pad.driver not in ("xpad", "xpadneo", "hid-generic"):
+                self._hide_real(pad)            # solo los que los juegos leen por hidraw (PlayStation, Nintendo)
+            self.notify(T("Mando reconectado"), T("El mando Xbox virtual vuelve a responder."))
+            self._after_virtual_change()
+            return
         if not self.isVisible():
             self.notify(T("Mando conectado"), pad.name)
         if pad.key_id in self._auto_virtual_ids():
@@ -1962,6 +2024,9 @@ class Main(QMainWindow):
         menu.addSeparator()
         self.act_virtual = menu.addAction("")
         self.act_virtual.triggered.connect(self._tray_virtual)
+        self.act_waiting = menu.addAction(T("Apagar mando Xbox virtual en espera"))
+        self.act_waiting.triggered.connect(self._close_waiting)
+        self.act_waiting.setVisible(False)
         menu.addSeparator()
         act_quit = menu.addAction(T("Salir de PadLab"))
         act_quit.triggered.connect(self.quit_app)
@@ -2005,11 +2070,21 @@ class Main(QMainWindow):
             self.act_virtual.setEnabled(True)
             self.act_virtual.setText((T("Desactivar mando Xbox virtual") if on else T("Activar mando Xbox virtual"))
                                      + f"  ({pad.name})")
+        self.act_waiting.setVisible(bool(self.waiting))
         n = len(self.pads)
         tip = APP_NAME + " — " + (T("{n} mando(s) conectado(s)", n=n) if n else T("sin mandos conectados"))
         if self.virtuals:
             tip += " · " + T("Xbox virtual activo")
+        elif self.waiting:
+            tip += " · " + T("Xbox virtual esperando al mando")
         self.tray.setToolTip(tip)
+
+    def _close_waiting(self):
+        """Apaga los mandos virtuales cuyo mando real se desconectó y no volvió."""
+        for vx in self.waiting.values():
+            vx.close()
+        self.waiting.clear()
+        self._update_tray()
 
     def notify(self, title, text):
         if getattr(self, "tray", None) and self.settings.value("notify", "true") == "true":
@@ -2017,9 +2092,10 @@ class Main(QMainWindow):
 
     def quit_app(self):
         self.quitting = True
-        for vx in list(self.virtuals.values()):
+        for vx in list(self.virtuals.values()) + list(self.waiting.values()):
             vx.close()
         self.virtuals.clear()
+        self.waiting.clear()
         if self.hidden:
             self._restore_real([pd for pd in self.pads.values() if pd.path in self.hidden], warn=False)
         if getattr(self, "server", None):

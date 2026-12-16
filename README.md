@@ -10,6 +10,20 @@ Probar, calibrar y diagnosticar mandos de juego en Linux: **genéricos, PlayStat
 
 ![PadLab — prueba del mando](screenshots/prueba.png)
 
+### 🍷 Compatible con Proton / Wine · Proton / Wine compatible
+
+El **mando Xbox virtual** de PadLab funciona en juegos que corren con **Proton o Wine**, incluidos los que **no reconocen tu mando** porque solo aceptan mandos de Xbox (XInput).
+PadLab's **virtual Xbox controller** works in games running on **Proton or Wine**, including games that **don't recognize your controller** because they only accept Xbox pads (XInput).
+
+| Dónde juegas · Where you play | ¿Funciona? · Works? |
+|---|---|
+| Steam con Proton (también juegos agregados como "no de Steam") · Steam with Proton (incl. non-Steam games) | ✅ |
+| Launchers con Proton o Wine: Lutris, Heroic, Bottles, Faugus, umu-launcher y cualquier otro que use Proton o Wine · Proton/Wine launchers: Lutris, Heroic, Bottles, Faugus, umu-launcher and any other launcher that uses Proton or Wine | ✅ |
+| Emuladores y juegos nativos de Linux · Emulators and native Linux games | ✅ |
+
+> Activa el mando virtual **antes** de abrir el juego: muchos juegos solo buscan mandos al iniciar.
+> Turn the virtual controller on **before** launching the game: many games only look for controllers at startup.
+
 <details>
 <summary><b>Más capturas / More screenshots</b></summary>
 
@@ -50,6 +64,8 @@ Probar, calibrar y diagnosticar mandos de juego en Linux: **genéricos, PlayStat
 - **Asistente para asignar botones** en mandos genéricos (modo D-input): presionas cada botón y listo
 - Aplica la calibración y zona muerta de PadLab, y **reenvía la vibración** de los juegos a tu mando
 - Puede **ocultar el mando real** a los juegos para que no vean dos mandos
+- Funciona con **Proton y Wine**: Steam, Lutris, Heroic, Bottles, Faugus, umu-launcher y cualquier launcher que use Proton o Wine
+- Si se **desconecta el cable**, el mando virtual **sigue activo** (con todo suelto y los sticks centrados) y vuelve a responder al reconectar, **sin reiniciar el juego**
 - Mantén PadLab abierto mientras juegas. Los sensores de movimiento no se copian al mando virtual
 
 **🎯 Calibración**
@@ -97,6 +113,8 @@ Busca **PadLab** en el menú de aplicaciones o ejecuta `padlab`.
 
 **Los botones no coinciden con mi mando.** Cambia *Estilo de botones* arriba a la derecha.
 
+**Un juego con Proton/Wine no reconoce mi mando.** Muchos juegos de Windows solo aceptan mandos de Xbox (XInput). Activa el **mando Xbox virtual** en PadLab y después abre el juego. Funciona igual en Steam con Proton y en launchers como Lutris, Heroic, Bottles o Faugus.
+
 **¿El mando Xbox virtual funciona en Wine, Lutris o emuladores?** Sí: es un dispositivo real del sistema que se presenta como un mando de Xbox 360, el tipo de mando que todos reconocen. Si un emulador o juego sigue viendo tu mando original, activa *Ocultar el mando real*.
 
 **¿Por qué pide mi contraseña?** La primera vez, para permitir crear mandos virtuales (`/dev/uinput`), y al activar el modo, para ocultar el mando real a los juegos. PadLab nunca se ejecuta como administrador: solo esos comandos puntuales.
@@ -126,7 +144,7 @@ Te pregunta si también quieres quitar las calibraciones guardadas y los disposi
 - **Test:** live controller drawing (buttons, d-pad, sticks, analog triggers) with five finishes (raised 3D, blueprint, retro, translucent, flat) and six colors, raw axes and buttons list, rumble test, report rate
 - **Calibrate:** measure stick drift and range, set dead zones, apply for the session or permanently (via udev hwdb, so native games, Wine/Proton and emulators honor it)
 - **Info:** model, vendor, VID:PID, connection, kernel driver and mode (X-input/D-input), battery
-- **Virtual Xbox controller:** turn any controller into a virtual Xbox 360 pad (like Steam Input, without Steam) for Wine/Proton, Lutris, Heroic and emulators, with a button-mapping wizard for generic pads and rumble passthrough
+- **Virtual Xbox controller:** turn any controller into a virtual Xbox 360 pad (like Steam Input, without Steam) for Proton/Wine (Steam, Lutris, Heroic, Bottles, Faugus, umu-launcher and any launcher using Proton or Wine) and emulators, with a button-mapping wizard for generic pads and rumble passthrough. If the cable is unplugged, the virtual controller stays alive and resumes on reconnect, so the game never loses it
 - **Background mode:** keeps running in the system tray when you close the window; can start with your session and turn the virtual controller on automatically
 - **Spanish and English** interface, **light / dark / system** themes
 - **Diagnose:** detect devices that pretend to be joysticks (e.g. some motherboard RGB controllers) and hide them from games with one click
