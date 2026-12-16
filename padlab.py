@@ -9,7 +9,10 @@ import glob
 import json
 import math
 import os
+import re
 import shlex
+import signal
+import stat
 import shutil
 import struct
 import subprocess
@@ -39,11 +42,12 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "PadLab"
-APP_VERSION = "0.2.1"
+APP_VERSION = "0.2.3"
 APP_URL = "https://github.com/Mbejutactico/padlab-linux"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "padlab")
 CALIB_FILE = os.path.join(CONF_DIR, "calibration.json")
 MAPPINGS_FILE = os.path.join(CONF_DIR, "mappings.json")
+HIDDEN_FILE = os.path.join(CONF_DIR, "hidden.list")   # mandos ocultados que hay que volver a mostrar
 HWDB_FILE = "/etc/udev/hwdb.d/61-padlab-calibration.hwdb"
 HIDE_RULE_FMT = "/etc/udev/rules.d/61-padlab-hide-{}.rules"
 AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
@@ -462,6 +466,38 @@ def detect_family(vid, name, driver):
 # ----------------------------------------------------------------------------------
 #  Permisos de administrador (solo para cambios permanentes)
 # ----------------------------------------------------------------------------------
+def save_json(path, data):
+    """Escribe el JSON en un archivo aparte y lo reemplaza de una vez: si se corta la luz a mitad,
+    queda el archivo anterior entero en vez de uno roto."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh, indent=2)
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+
+
+_NODE_RE = re.compile(r"^/dev/(input/(event|js)\d+|hidraw\d+)$")
+_SYS_RE = re.compile(r"^/sys/class/(input/(event|js)\d+|hidraw/hidraw\d+)$")
+
+
+def safe_hidden_entry(dev, mode, sysp):
+    """La anotación se usa como administrador: solo nodos de mandos y permisos normales (sin ejecución
+    ni bits especiales), para que nadie pueda usarla para cambiar permisos de otros archivos."""
+    return bool(_NODE_RE.match(dev) and _SYS_RE.match(sysp)) and mode & ~0o666 == 0 and mode & 0o600 == 0o600
+
+
+def restore_cmd(entries):
+    """Comando (como root) que devuelve a cada nodo su permiso original y avisa al sistema que el mando
+    "se conectó" otra vez (como al enchufarlo), para que Steam/SDL/Wine lo vuelvan a abrir."""
+    q = shlex.quote
+    entries = [en for en in entries if safe_hidden_entry(*en)]
+    chmods = " ; ".join(f"{{ [ -e {q(d)} ] && chmod {m & 0o777:o} {q(d)} ; }}" for d, m, _ in entries)
+    syss = " ".join(q(sp) for _, _, sp in entries)
+    return f"{chmods} ; udevadm trigger --action=add {syss} ; true"
+
+
 def run_as_root(files, after_cmd):
     """Copia {destino: contenido} y ejecuta after_cmd con pkexec. Devuelve (ok, mensaje)."""
     if not shutil.which("pkexec"):
@@ -658,6 +694,14 @@ class Pad:
     @property
     def key_id(self):
         return f"{self.vid:04X}:{self.pid:04X}"
+
+    @property
+    def match_key(self):
+        """Un botón de mando de este dispositivo (en hex, como en el modalias del kernel), para que la
+        calibración guardada no se aplique a otros dispositivos con el mismo VID:PID."""
+        pad_keys = [k for k in self.keys if 0x120 <= k <= 0x13F]
+        keys = pad_keys or self.keys
+        return f"{min(keys):X}" if keys else None
 
 
 # ----------------------------------------------------------------------------------
@@ -1671,11 +1715,12 @@ class Main(QMainWindow):
         self.current = None
         self.calib = self._load_calib()
         self.virtuals = {}        # path -> VirtualXbox activo
-        self.waiting = {}         # key_id -> VirtualXbox cuyo mando real se desconectó (sigue vivo)
+        self.waiting = {}         # key_id -> [VirtualXbox] cuyo mando real se desconectó (siguen vivos)
         self.hidden = {}          # path -> nodos del mando real ocultados a los juegos
         self.mappings = self._load_json(MAPPINGS_FILE)
         self.quitting = False
         self.tray = None
+        self._restore_leftovers()
 
         root = QWidget()
         lay = QVBoxLayout(root)
@@ -1748,16 +1793,15 @@ class Main(QMainWindow):
                 if path in self.virtuals:
                     vx = self.virtuals.pop(path)
                     vx.detach()
-                    old = self.waiting.pop(self.pads[path].key_id, None)
-                    if old:
-                        old.close()
-                    self.waiting[self.pads[path].key_id] = vx
+                    self.waiting.setdefault(self.pads[path].key_id, []).append(vx)
                     self.notify(T("Mando desconectado"),
                                 T("El mando Xbox virtual sigue activo: reconecta el mando para seguir jugando."))
                     QTimer.singleShot(0, self._update_tray)
-                self.hidden.pop(path, None)
+                was_hidden = self.hidden.pop(path, None) is not None
                 self.pads[path].close()
                 del self.pads[path]
+                if was_hidden:
+                    self._persist_hidden()      # al reconectarlo, el kernel crea un nodo nuevo y visible
                 self._rebuild_combo()
         self.ignored &= paths
         self.denied &= paths
@@ -1782,7 +1826,17 @@ class Main(QMainWindow):
         self._update_banner()
 
     def _on_pad_connected(self, pad):
-        vx = self.waiting.pop(pad.key_id, None)
+        entry = self.calib.get(pad.key_id) if isinstance(getattr(self, "calib", None), dict) else None
+        if entry is not None and not entry.get("key") and pad.match_key:
+            entry["key"] = pad.match_key        # se usa la próxima vez que se escriba la regla del sistema
+            try:
+                save_json(CALIB_FILE, self.calib)
+            except OSError:
+                pass
+        queue = self.waiting.get(pad.key_id)
+        vx = queue.pop(0) if queue else None    # el primero que se desconectó vuelve primero
+        if queue is not None and not queue:
+            del self.waiting[pad.key_id]
         if vx:                                  # vuelve a un mando virtual que seguía activo
             vx.attach(pad, self._mapping_for(pad))
             self.virtuals[pad.path] = vx
@@ -2081,8 +2135,9 @@ class Main(QMainWindow):
 
     def _close_waiting(self):
         """Apaga los mandos virtuales cuyo mando real se desconectó y no volvió."""
-        for vx in self.waiting.values():
-            vx.close()
+        for queue in self.waiting.values():
+            for vx in queue:
+                vx.close()
         self.waiting.clear()
         self._update_tray()
 
@@ -2092,7 +2147,7 @@ class Main(QMainWindow):
 
     def quit_app(self):
         self.quitting = True
-        for vx in list(self.virtuals.values()) + list(self.waiting.values()):
+        for vx in list(self.virtuals.values()) + [v for q in self.waiting.values() for v in q]:
             vx.close()
         self.virtuals.clear()
         self.waiting.clear()
@@ -2374,18 +2429,29 @@ class Main(QMainWindow):
         self._after_virtual_change()
 
     def _real_nodes(self, pad):
+        """[(nodo /dev, ruta /sys)] del mando real: evento, joystick y hidraw."""
         info = describe_node(pad.path)
-        devs = [pad.path] + [f"/dev/input/{j}" for j in info["js_visible"]] + hidraw_nodes(pad.event)
-        syss = [f"/sys/class/input/{pad.event}"] + [f"/sys/class/input/{j}" for j in info["js"]] + \
-               [f"/sys/class/hidraw/{os.path.basename(h)}" for h in hidraw_nodes(pad.event)]
-        return devs, syss
+        pairs = [(pad.path, f"/sys/class/input/{pad.event}")]
+        pairs += [(f"/dev/input/{j}", f"/sys/class/input/{j}") for j in info["js_visible"]]
+        pairs += [(h, f"/sys/class/hidraw/{os.path.basename(h)}") for h in hidraw_nodes(pad.event)]
+        return pairs
 
     def _hide_real(self, pad):
-        devs, _ = self._real_nodes(pad)
+        # Se guardan los permisos originales de cada nodo para devolverlos tal cual: udev no siempre
+        # los restaura solo (en CachyOS/Arch un "change" no reaplica el modo y el acceso queda en ---).
+        entries = []
+        for dev, sysp in self._real_nodes(pad):
+            try:
+                entries.append((dev, stat.S_IMODE(os.stat(dev).st_mode), sysp))
+            except OSError:
+                pass
+        if not entries:
+            return
         # PadLab ya tiene el mando abierto, así que lo sigue leyendo; los juegos ya no pueden abrirlo.
-        ok, msg = run_as_root({}, "chmod 600 " + " ".join(shlex.quote(d) for d in devs))
+        ok, msg = run_as_root({}, "chmod 600 " + " ".join(shlex.quote(d) for d, _, _ in entries))
         if ok:
-            self.hidden[pad.path] = devs
+            self.hidden[pad.path] = entries
+            self._persist_hidden()
         else:
             QMessageBox.warning(self, APP_NAME, T("El mando virtual está activo, pero no se pudo ocultar el mando "
                                                   "real (los juegos podrían ver dos mandos):") + f"\n{msg}")
@@ -2395,17 +2461,17 @@ class Main(QMainWindow):
             self._restore_real([self.current])
 
     def _restore_real(self, pads, warn=True):
-        """Devuelve a los juegos los mandos reales que PadLab ocultó (udev reaplica los permisos normales)."""
+        """Devuelve a los juegos los mandos reales que PadLab ocultó: permisos originales y aviso de
+        "conectado" para que Steam, SDL y Wine lo vuelvan a abrir."""
         pads = [pd for pd in pads if pd.path in self.hidden]
         if not pads:
             return True
-        syss = []
-        for pd in pads:
-            syss += self._real_nodes(pd)[1]
-        ok, msg = run_as_root({}, "udevadm trigger --action=change " + " ".join(shlex.quote(x) for x in syss))
+        entries = [en for pd in pads for en in self.hidden[pd.path]]
+        ok, msg = run_as_root({}, restore_cmd(entries))
         if ok:
             for pd in pads:
                 self.hidden.pop(pd.path, None)
+            self._persist_hidden()
         elif warn:
             QMessageBox.warning(self, APP_NAME, T("No se pudo volver a mostrar el mando real:") + f"\n{msg}\n\n"
                                 + T("También puedes desconectarlo y volver a conectarlo."))
@@ -2413,6 +2479,64 @@ class Main(QMainWindow):
             self._fill_virtual_tab()
             QTimer.singleShot(800, self._refresh_diag)
         return ok
+
+    def _persist_hidden(self):
+        """Anota en disco qué mandos están ocultos, para volver a mostrarlos aunque PadLab se cierre de
+        golpe (cerrar sesión, apagar, pkill): lo hace la próxima vez que se abre, o el desinstalador."""
+        entries = [en for path in self.hidden for en in self.hidden[path]]
+        try:
+            if entries:
+                os.makedirs(CONF_DIR, exist_ok=True)
+                with open(HIDDEN_FILE + ".tmp", "w", encoding="utf-8") as fh:
+                    fh.write("".join(f"{d}\t{m:o}\t{sp}\n" for d, m, sp in entries))
+                os.replace(HIDDEN_FILE + ".tmp", HIDDEN_FILE)
+            elif os.path.exists(HIDDEN_FILE):
+                os.remove(HIDDEN_FILE)
+        except OSError:
+            pass
+
+    def _restore_leftovers(self):
+        """Al abrir: si la vez anterior PadLab se cerró con un mando oculto, lo vuelve a mostrar."""
+        entries = []
+        try:
+            with open(HIDDEN_FILE, encoding="utf-8") as fh:
+                for line in fh:
+                    parts = line.rstrip("\n").split("\t")
+                    try:
+                        en = (parts[0], int(parts[1], 8), parts[2])
+                    except (IndexError, ValueError):
+                        continue
+                    if safe_hidden_entry(*en):
+                        entries.append(en)
+        except OSError:
+            return
+        # solo los nodos que siguen ocultos (si se reconectó o reinició, ya tienen permisos nuevos)
+        entries = [en for en in entries if os.path.exists(en[0]) and stat.S_IMODE(os.stat(en[0]).st_mode) == 0o600]
+        if entries:
+            ok, _ = run_as_root({}, restore_cmd(entries))
+            if not ok:
+                return                          # se intenta de nuevo la próxima vez
+            time.sleep(0.3)                     # que udev termine de aplicar los permisos
+        try:
+            os.remove(HIDDEN_FILE)
+        except OSError:
+            pass
+
+    def quit_on_signal(self):
+        """Cierre pedido por el sistema (cerrar sesión, apagar, pkill): sin ventanas ni contraseñas.
+        Los mandos ocultos quedan anotados y se vuelven a mostrar la próxima vez."""
+        if self.quitting:
+            return
+        self.quitting = True
+        for vx in list(self.virtuals.values()) + [v for q in self.waiting.values() for v in q]:
+            vx.close()
+        self.virtuals.clear()
+        self.waiting.clear()
+        if getattr(self, "server", None):
+            self.server.close()
+        if getattr(self, "tray", None):
+            self.tray.hide()
+        QApplication.quit()
 
     def _enable_uinput(self):
         rule = ('# Creado por PadLab: permite al usuario de la sesión crear mandos virtuales\n'
@@ -2435,7 +2559,7 @@ class Main(QMainWindow):
 
     def _save_mappings(self):
         os.makedirs(CONF_DIR, exist_ok=True)
-        json.dump(self.mappings, open(MAPPINGS_FILE, "w"), indent=2)
+        save_json(MAPPINGS_FILE, self.mappings)
 
     def _virtual_wizard(self):
         pad = self.current
@@ -2682,7 +2806,8 @@ class Main(QMainWindow):
     @staticmethod
     def _load_json(path):
         try:
-            return json.load(open(path))
+            with open(path, encoding="utf-8") as fh:
+                return json.load(fh)
         except (OSError, ValueError):
             return {}
 
@@ -2692,7 +2817,11 @@ class Main(QMainWindow):
         for key, entry in sorted(calib.items()):
             vid, pid = key.split(":")
             lines.append(f"# {entry.get('name', '')}")
-            lines.append(f"evdev:input:b*v{vid.upper()}p{pid.upper()}*")
+            key = entry.get("key")
+            # Con un botón propio del mando en el patrón, la regla no alcanza a los dispositivos
+            # hermanos con el mismo VID:PID (sensores de movimiento y touchpad de PlayStation/Nintendo).
+            lines.append(f"evdev:input:b*v{vid.upper()}p{pid.upper()}*k*{key.upper()},*" if key
+                         else f"evdev:input:b*v{vid.upper()}p{pid.upper()}*")
             for code, (mn, mx, flat) in sorted(entry["axes"].items(), key=lambda kv: int(kv[0])):
                 lines.append(f" EVDEV_ABS_{int(code):02X}={mn}:{mx}:::{flat}")
             lines.append("")
@@ -2708,15 +2837,14 @@ class Main(QMainWindow):
         if not self._calib_apply(silent=True):
             return
         calib = dict(self.calib)
-        calib[pad.key_id] = {"name": pad.name,
+        calib[pad.key_id] = {"name": pad.name, "key": pad.match_key,
                              "axes": {str(c): list(v) for c, v in self._calib_values().items()}}
         ok, msg = self._write_hwdb(calib)
         if not ok:
             QMessageBox.warning(self, APP_NAME, T("No se guardó de forma permanente:") + f"\n{msg}")
             return
         self.calib = calib
-        os.makedirs(CONF_DIR, exist_ok=True)
-        json.dump(calib, open(CALIB_FILE, "w"), indent=2)
+        save_json(CALIB_FILE, calib)
         self.lbl_calib.setText(T("✔ Calibración guardada de forma permanente para este modelo de mando."))
 
     def _calib_restore(self):
@@ -2734,8 +2862,7 @@ class Main(QMainWindow):
                 QMessageBox.warning(self, APP_NAME, T("No se pudo quitar la calibración guardada:") + f"\n{msg}")
                 return
             self.calib = calib
-            os.makedirs(CONF_DIR, exist_ok=True)
-            json.dump(calib, open(CALIB_FILE, "w"), indent=2)
+            save_json(CALIB_FILE, calib)
             QMessageBox.information(self, APP_NAME, T("Se quitó la calibración guardada.\n"
                                                       "Desconecta y vuelve a conectar el mando para volver a los "
                                                       "valores de fábrica."))
@@ -2945,6 +3072,8 @@ def main():
     apply_theme(settings.value("theme", "system"))
 
     win = Main()
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, lambda *_: QTimer.singleShot(0, win.quit_on_signal))
     start_hidden = "--tray" in sys.argv and win.tray is not None
     app.setQuitOnLastWindowClosed(win.tray is None)
     if not start_hidden:
