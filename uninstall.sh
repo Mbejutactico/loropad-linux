@@ -34,6 +34,13 @@ if [[ -s "$CONF/hidden.list" ]]; then
     [[ -e "$dev" && $(stat -c %a "$dev") == 600 ]] || continue
     CMDS+=("$mode" "$dev"); SYSS+=("$sysp")
   done < "$CONF/hidden.list"
+  if [[ ${#SYSS[@]} -gt 0 && -x /usr/local/libexec/padlab-helper ]] && command -v pkexec >/dev/null; then
+    # Con la opción sin contraseña instalada, el ayudante lo hace sin pedirla
+    ITEMS=()
+    for ((i = 0; i < ${#CMDS[@]}; i += 2)); do ITEMS+=("${CMDS[i+1]}:${CMDS[i]}"); done
+    info "Volviendo a mostrar a los juegos el mando que PadLab tenía oculto..."
+    pkexec /usr/local/libexec/padlab-helper restore "${ITEMS[@]}" && SYSS=()
+  fi
   if [[ ${#SYSS[@]} -gt 0 ]]; then
     info "Volviendo a mostrar a los juegos el mando que PadLab tenía oculto (pide tu contraseña)..."
     # Un solo pedido de contraseña para todo
@@ -60,12 +67,14 @@ info "PadLab desinstalado."
 # Cambios del sistema hechos desde la app (calibraciones guardadas y dispositivos ocultados)
 shopt -s nullglob
 SYS=(/etc/udev/hwdb.d/61-padlab-calibration.hwdb /etc/udev/rules.d/61-padlab-hide-*.rules
-     /etc/udev/rules.d/61-padlab-uinput.rules /etc/modules-load.d/padlab-uinput.conf)
+     /etc/udev/rules.d/61-padlab-uinput.rules /etc/modules-load.d/padlab-uinput.conf
+     /usr/local/libexec/padlab-helper /usr/share/polkit-1/actions/io.github.mbejutactico.padlab.policy)
 EXIST=()
 for f in "${SYS[@]}"; do [[ -e "$f" ]] && EXIST+=("$f"); done
 if [[ ${#EXIST[@]} -gt 0 ]]; then
   echo
-  echo "PadLab dejó estos ajustes del sistema (calibraciones, dispositivos ocultados, permiso de mandos virtuales):"
+  echo "PadLab dejó estos ajustes del sistema (calibraciones, dispositivos ocultados, permiso de mandos virtuales,"
+  echo "ayudante sin contraseña):"
   printf '   %s\n' "${EXIST[@]}"
   read -rp "¿Quitarlos también? Los mandos volverán a sus valores de fábrica [s/N]: " r
   if [[ "$r" =~ ^[sSyY]$ ]]; then

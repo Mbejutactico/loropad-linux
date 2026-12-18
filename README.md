@@ -111,7 +111,9 @@ Busca **PadLab** en el menú de aplicaciones o ejecuta `padlab`.
 
 **Mi mando no aparece.** Mira la pestaña *Diagnóstico*. Si dice *Sin permiso*, agrega tu usuario al grupo `input` (`sudo usermod -aG input $USER`) y vuelve a iniciar sesión. Si no aparece en absoluto, el kernel no lo reconoce: prueba otro cable o modo (muchos mandos cambian de modo manteniendo un botón al conectarlos).
 
-**Los botones no coinciden con mi mando.** Cambia *Estilo de botones* arriba a la derecha.
+**Los botones no coinciden con mi mando.** Arriba hay dos opciones: **Estilo** cambia el dibujo (Xbox, PlayStation, Nintendo, genérico) y **Nombres** cambia cómo se llaman los botones (por ejemplo *A B X Y + L, R, ZL, ZR*). Los nombres se recuerdan para cada modelo de mando. Si un botón enciende otro, usa **Asignar botones**.
+
+**Tengo un GuliKit (KingKong, etc.).** PadLab lo reconoce: usa el dibujo tipo Nintendo con cada letra donde está en el mando, y en *Calibración* te recuerda su calibración interna (mantener **L + R + A + ←** 2 segundos hasta que vibre).
 
 **Por Bluetooth, mi mando tiene botones cambiados (por ejemplo, LB enciende la X).** Algunos mandos tipo Xbox (como el GuliKit XW o mandos Xbox con firmware viejo) envían los botones en otro orden por Bluetooth. PadLab lo reconoce y aplica esa distribución; si aun así algún botón no coincide, usa **Asignar botones**: la corrección se aplica a la prueba y al mando virtual, y se recuerda para ese modelo.
 
@@ -122,6 +124,8 @@ Busca **PadLab** en el menú de aplicaciones o ejecuta `padlab`.
 **¿El mando Xbox virtual funciona en Wine, Lutris o emuladores?** Sí: es un dispositivo real del sistema que se presenta como un mando de Xbox 360, el tipo de mando que todos reconocen. Si un emulador o juego sigue viendo tu mando original, activa *Ocultar el mando real*.
 
 **¿Por qué pide mi contraseña?** La primera vez, para permitir crear mandos virtuales (`/dev/uinput`), y al activar el modo, para ocultar el mando real a los juegos. PadLab nunca se ejecuta como administrador: solo esos comandos puntuales.
+
+**¿Puede dejar de pedirla cada vez?** Sí: *Ajustes → Contraseña → Ocultar y volver a mostrar el mando sin pedir la contraseña*. Instala un ayudante (`/usr/local/libexec/padlab-helper`) que **solo** puede ocultar o volver a mostrar **mandos de juego** —comprueba que el dispositivo sea un mando y nunca toca teclados, ratones ni otros archivos— y una regla de polkit que deja usarlo sin contraseña a quien está frente a la PC. Pide la contraseña una vez; al desmarcar la opción (o con `uninstall.sh`) se quita.
 
 **¿La calibración afecta a Steam?** No: Steam Input usa su propia configuración de mandos.
 
@@ -149,6 +153,8 @@ Te pregunta si también quieres quitar las calibraciones guardadas y los disposi
 - **Calibrate:** measure stick drift and range, set dead zones, apply for the session or permanently (via udev hwdb, so native games, Wine/Proton and emulators honor it)
 - **Info:** model, vendor, VID:PID, connection, kernel driver and mode (X-input/D-input), battery
 - **Virtual Xbox controller:** turn any controller into a virtual Xbox 360 pad (like Steam Input, without Steam) for Proton/Wine (Steam, Lutris, Heroic, Bottles, Faugus, umu-launcher and any launcher using Proton or Wine) and emulators, with a button-mapping wizard for generic pads and rumble passthrough. If the cable is unplugged, the virtual controller stays alive and resumes on reconnect, so the game never loses it
+- **Button names per controller:** the *Style* selector changes the drawing and *Names* changes the button names (e.g. A B X Y + L, R, ZL, ZR), remembered per model; GuliKit controllers get a Nintendo-style drawing with each letter in its real place and a reminder of their built-in calibration
+- **Optional password-free mode:** a small helper that can only hide or show game controllers (it checks the device is a gamepad) plus a polkit rule, so the virtual controller can be toggled without typing your password. Opt-in from Settings; removed when unchecked
 - **Bluetooth quirks:** recognizes Xbox-style controllers that send buttons in a different order over Bluetooth (e.g. GuliKit XW); the mapping wizard fixes both the test view and the virtual controller. When a Bluetooth link drops, the system takes ~10 s to notice; until then the game keeps the last input, then PadLab releases every button
 - **Background mode:** keeps running in the system tray when you close the window; can start with your session and turn the virtual controller on automatically
 - **Spanish and English** interface, **light / dark / system** themes

@@ -15,9 +15,18 @@ error() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] && error "No ejecutes el instalador con sudo; se instala para tu usuario."
 [[ -f "$REPO_DIR/padlab.py" ]] || error "No encuentro padlab.py junto a install.sh."
-command -v python3 >/dev/null || error "Falta python3."
+command -v python3 >/dev/null || [[ -x /usr/bin/python3 ]] || error "Falta python3."
 
-deps_ok() { python3 -c "import PySide6.QtWidgets, PySide6.QtNetwork, evdev" 2>/dev/null; }
+# Se prefiere el Python del sistema (donde el gestor de paquetes instala PySide6 y evdev), aunque haya
+# otro python3 antes en el PATH (pyenv, conda, el de un agente…).
+pick_python() {
+  local c
+  for c in /usr/bin/python3 "$(command -v python3 2>/dev/null)"; do
+    [[ -x "$c" ]] && "$c" -c "import PySide6.QtWidgets, PySide6.QtNetwork, evdev" 2>/dev/null && { echo "$c"; return 0; }
+  done
+  return 1
+}
+deps_ok() { pick_python >/dev/null; }
 
 if ! deps_ok; then
   info "Instalando dependencias (PySide6 y python-evdev)..."
@@ -29,14 +38,15 @@ if ! deps_ok; then
   fi
 fi
 
-PYTHON="python3"
+PYTHON="$(pick_python || true)"
 if deps_ok && [[ -d "$DATA_DIR/venv" ]]; then
   info "Las dependencias ya están en el sistema; borro el entorno aparte que ya no hace falta."
   rm -rf "$DATA_DIR/venv"
 fi
 if ! deps_ok; then
   aviso "Tu distribución no trae los paquetes necesarios; los instalo en un entorno aparte (puede tardar)."
-  python3 -m venv "$DATA_DIR/venv" || error "No pude crear el entorno de Python (instala python3-venv)."
+  BASE_PY=/usr/bin/python3; [[ -x $BASE_PY ]] || BASE_PY="$(command -v python3)"
+  "$BASE_PY" -m venv "$DATA_DIR/venv" || error "No pude crear el entorno de Python (instala python3-venv)."
   "$DATA_DIR/venv/bin/pip" install --upgrade pip >/dev/null
   "$DATA_DIR/venv/bin/pip" install PySide6-Essentials evdev \
     || error "No pude instalar PySide6/evdev. Para evdev hace falta gcc y los headers del kernel."
@@ -47,6 +57,13 @@ mkdir -p "$DATA_DIR" "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 install -m 644 "$REPO_DIR/padlab.py" "$DATA_DIR/padlab.py"
 install -m 644 "$REPO_DIR/padlab.svg" "$ICON_DIR/padlab.svg"
 install -m 644 "$REPO_DIR/padlab.svg" "$DATA_DIR/padlab.svg"
+# Ayudante y regla opcionales (solo se instalan en el sistema si lo activas en Ajustes → Contraseña)
+for f in padlab-helper io.github.mbejutactico.padlab.policy; do
+  [[ -f "$REPO_DIR/$f" ]] && install -m 644 "$REPO_DIR/$f" "$DATA_DIR/$f"
+done
+if [[ -x /usr/local/libexec/padlab-helper ]] && ! cmp -s "$REPO_DIR/padlab-helper" /usr/local/libexec/padlab-helper; then
+  aviso "El ayudante sin contraseña es de una versión anterior: actualízalo en PadLab → Ajustes → Contraseña."
+fi
 
 cat > "$BIN_DIR/padlab" <<EOF
 #!/bin/sh

@@ -1,0 +1,112 @@
+#!/usr/bin/python3 -I
+"""Ayudante de PadLab: oculta y vuelve a mostrar MANDOS DE JUEGO a los demás programas.
+
+Se ejecuta como administrador mediante pkexec. Con la regla de polkit opcional de PadLab, quien está
+sentado frente a la PC (sesión activa) puede usarlo sin escribir la contraseña. Por eso hace lo mínimo
+y verifica todo:
+  - solo nodos /dev/input/eventN, /dev/input/jsN y /dev/hidrawN que sean dispositivos de caracteres
+    (no enlaces) y que pertenezcan a un MANDO según udev (ID_INPUT_JOYSTICK=1): nunca teclados o ratones;
+  - "hide" solo pone 600; "restore" solo devuelve permisos de lectura/escritura comunes (6xx sin
+    ejecución) a un nodo que está en 600;
+  - no acepta rutas de /sys: las calcula a partir del nodo.
+
+Uso:
+  padlab-helper hide   /dev/input/event5 /dev/input/js1 ...
+  padlab-helper restore /dev/input/event5:660 /dev/input/js1:664 ...
+"""
+import os
+import re
+import stat
+import subprocess
+import sys
+
+NODE_RE = re.compile(r"^/dev/(input/(event|js)[0-9]{1,4}|hidraw[0-9]{1,4})$")
+MODE_RE = re.compile(r"^6[0246][0246]$")
+UDEVADM = "/usr/bin/udevadm" if os.path.exists("/usr/bin/udevadm") else "/bin/udevadm"
+
+
+def fail(msg):
+    print(f"padlab-helper: {msg}", file=sys.stderr)
+    sys.exit(2)
+
+
+def udev_props(syspath):
+    try:
+        out = subprocess.run([UDEVADM, "info", "-q", "property", "-p", syspath],
+                             capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    return dict(line.split("=", 1) for line in out.splitlines() if "=" in line)
+
+
+def sys_path(node):
+    name = os.path.basename(node)
+    return f"/sys/class/hidraw/{name}" if name.startswith("hidraw") else f"/sys/class/input/{name}"
+
+
+def is_gamepad(node):
+    """True si udev dice que el nodo (o, para hidraw, alguna entrada del mismo dispositivo HID) es un mando."""
+    sp = sys_path(node)
+    if not os.path.exists(sp):
+        return False
+    if not os.path.basename(node).startswith("hidraw"):
+        return udev_props(sp).get("ID_INPUT_JOYSTICK") == "1"
+    hid_dev = os.path.realpath(os.path.join(sp, "device"))
+    inputs = os.path.join(hid_dev, "input")
+    if not os.path.isdir(inputs):
+        return False
+    for entry in os.listdir(inputs):
+        if re.fullmatch(r"input[0-9]+", entry) and \
+                udev_props(os.path.join(inputs, entry)).get("ID_INPUT_JOYSTICK") == "1":
+            return True
+    return False
+
+
+def checked_node(node):
+    if not NODE_RE.match(node):
+        fail(f"ruta no permitida: {node!r}")
+    try:
+        st = os.lstat(node)
+    except OSError:
+        return None                                  # ya no existe (se desconectó): nada que hacer
+    if not stat.S_ISCHR(st.st_mode):
+        fail(f"no es un dispositivo: {node}")
+    if not is_gamepad(node):
+        fail(f"no es un mando de juego: {node}")
+    return st
+
+
+def main(argv):
+    if len(argv) < 3 or argv[1] not in ("hide", "restore") or len(argv) > 40:
+        fail("uso: padlab-helper hide NODO... | padlab-helper restore NODO:MODO...")
+    action, items = argv[1], argv[2:]
+    plan = []                                        # validar TODO antes de tocar nada
+    for item in items:
+        if action == "hide":
+            node, mode = item, 0o600
+        else:
+            node, _, m = item.partition(":")
+            if not MODE_RE.match(m):
+                fail(f"permiso no permitido: {m!r}")
+            mode = int(m, 8)
+        st = checked_node(node)
+        if st is None:
+            continue
+        if action == "restore" and stat.S_IMODE(st.st_mode) != 0o600:
+            continue                                 # no está oculto: se deja como está
+        plan.append((node, mode))
+    for node, mode in plan:
+        fd = os.open(node, os.O_PATH | os.O_NOFOLLOW)  # sin seguir enlaces ni abrir el dispositivo
+        try:
+            os.chmod(f"/proc/self/fd/{fd}", mode)
+        finally:
+            os.close(fd)
+    if action == "restore" and plan:
+        # Avisar que el mando "se conectó" de nuevo, para que Steam, SDL y Wine lo vuelvan a abrir
+        subprocess.run([UDEVADM, "trigger", "--action=add"] + [sys_path(n) for n, _ in plan],
+                       capture_output=True, timeout=10)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -32,7 +32,7 @@ except ImportError:  # pragma: no cover
 from PySide6.QtCore import (QEventLoop, QLibraryInfo, QLocale, QPointF, QProcess, QRectF, QSettings, QSocketNotifier, Qt,
                             QTimer, QTranslator)
 from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
-                           QPalette, QPen, QRadialGradient)
+                           QPalette, QPen, QPixmap, QRadialGradient)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
@@ -42,12 +42,16 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "PadLab"
-APP_VERSION = "0.2.4"
+APP_VERSION = "0.2.5"
 APP_URL = "https://github.com/Mbejutactico/padlab-linux"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "padlab")
 CALIB_FILE = os.path.join(CONF_DIR, "calibration.json")
 MAPPINGS_FILE = os.path.join(CONF_DIR, "mappings.json")
-HIDDEN_FILE = os.path.join(CONF_DIR, "hidden.list")   # mandos ocultados que hay que volver a mostrar
+HIDDEN_FILE = os.path.join(CONF_DIR, "hidden.list")
+# Opción "sin contraseña": ayudante restringido + regla de polkit (ver padlab-helper)
+HELPER_PATH = "/usr/local/libexec/padlab-helper"
+POLICY_PATH = "/usr/share/polkit-1/actions/io.github.mbejutactico.padlab.policy"
+HERE = os.path.dirname(os.path.abspath(__file__))   # mandos ocultados que hay que volver a mostrar
 HWDB_FILE = "/etc/udev/hwdb.d/61-padlab-calibration.hwdb"
 HIDE_RULE_FMT = "/etc/udev/rules.d/61-padlab-hide-{}.rules"
 AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
@@ -76,7 +80,40 @@ LABELS = {
                      select="−", start="+", mode="Home", thumbl="LS", thumbr="RS"),
     "generic": dict(south="1", east="2", west="3", north="4", tl="L1", tr="R1", tl2="L2", tr2="R2",
                     select="Select", start="Start", mode="Home", thumbl="L3", thumbr="R3"),
+    # Letras A/B/X/Y en posición Xbox con gatillos al estilo Nintendo (GuliKit, varios 8BitDo…)
+    "lr": dict(south="A", east="B", west="X", north="Y", tl="L", tr="R", tl2="ZL", tr2="ZR",
+               select="−", start="+", mode="Home", thumbl="LS", thumbr="RS"),
 }
+# Nombres de los botones, independientes del dibujo (se recuerdan por modelo de mando)
+NAME_SETS = {"auto": "Según el mando", "xbox": "Xbox (LB, RB, LT, RT)", "playstation": "PlayStation (✕ ○ □ △)",
+             "nintendo": "Nintendo (B abajo, A a la derecha)", "lr": "A B X Y + L, R, ZL, ZR",
+             "generic": "Genéricos (1, 2, 3, 4)"}
+
+
+def is_gulikit(pad_name):
+    return "gulikit" in (pad_name or "").lower()
+
+
+def auto_draw_family(pad_name, family):
+    """Dibujo según la marca: los GuliKit (KingKong, etc.) tienen forma y distribución tipo Nintendo."""
+    return "nintendo" if is_gulikit(pad_name) else family
+
+
+def auto_names(pad_name, family, driver=""):
+    """Nombres según la marca. Un GuliKit en modo PC/Xbox envía cada botón según su LETRA (la X del mando
+    llega como la X de Xbox): se usan sus letras con L, R, ZL, ZR. En modo Switch (driver de Nintendo)
+    el sistema ya los ordena como un mando de Nintendo."""
+    if is_gulikit(pad_name) and driver not in ("nintendo", "hid-nintendo"):
+        return "lr"
+    return family if family in LABELS else "generic"
+
+
+def face_positions(names, family):
+    """Dónde se dibuja cada botón frontal (rol -> posición). Con letras A B X Y + L/R sobre un dibujo tipo
+    Nintendo, cada letra va donde está en ese mando: X arriba, Y izquierda, A derecha, B abajo."""
+    if names == "lr" and family == "nintendo":
+        return {"south": "east", "east": "south", "west": "north", "north": "west"}
+    return {"south": "south", "east": "east", "west": "west", "north": "north"}
 ROLE_CODES = dict(south=e.BTN_SOUTH, east=e.BTN_EAST, west=e.BTN_WEST, north=e.BTN_NORTH,
                   tl=e.BTN_TL, tr=e.BTN_TR, tl2=e.BTN_TL2, tr2=e.BTN_TR2, select=e.BTN_SELECT,
                   start=e.BTN_START, mode=e.BTN_MODE, thumbl=e.BTN_THUMBL, thumbr=e.BTN_THUMBR)
@@ -333,6 +370,41 @@ EN = {
     "Xbox virtual esperando al mando": "virtual Xbox waiting for the controller",
     "Apagar mando Xbox virtual en espera": "Turn off the waiting virtual Xbox controller",
     "Asignar botones": "Map buttons",
+    "Nombres:": "Names:",
+    "Estilo:": "Style:",
+    "Según el mando": "Per controller",
+    "Xbox (LB, RB, LT, RT)": "Xbox (LB, RB, LT, RT)",
+    "PlayStation (✕ ○ □ △)": "PlayStation (✕ ○ □ △)",
+    "Nintendo (B abajo, A a la derecha)": "Nintendo (B bottom, A right)",
+    "A B X Y + L, R, ZL, ZR": "A B X Y + L, R, ZL, ZR",
+    "Genéricos (1, 2, 3, 4)": "Generic (1, 2, 3, 4)",
+    "Cómo se llaman los botones en tu mando. Se recuerda para cada modelo.":
+        "What the buttons are called on your controller. Remembered for each model.",
+    "Contraseña": "Password",
+    "Ocultar y volver a mostrar el mando sin pedir la contraseña":
+        "Hide and show the controller again without asking for the password",
+    "Instala un ayudante que <b>solo</b> puede ocultar o volver a mostrar <b>mandos de juego</b> (nunca "
+    "teclados, ratones ni otros archivos) y deja usarlo sin contraseña a quien está frente a la PC. "
+    "Pide tu contraseña una vez para instalarlo; al desmarcar se quita.":
+        "Installs a helper that can <b>only</b> hide or show <b>game controllers</b> (never keyboards, mice or "
+        "other files) and lets whoever is sitting at the PC use it without a password. It asks for your password "
+        "once to install it; unchecking removes it.",
+    "Actualizar el ayudante a esta versión de PadLab": "Update the helper to this PadLab version",
+    "Falta padlab-helper junto a PadLab: reinstala con install.sh.":
+        "padlab-helper is missing next to PadLab: reinstall with install.sh.",
+    "Listo: el mando se ocultará y se mostrará sin pedir la contraseña.":
+        "Done: the controller will be hidden and shown without asking for the password.",
+    "No se pudo cambiar la opción:": "The option could not be changed:",
+    "Monocromo (como los demás íconos de la bandeja)": "Monochrome (like the other tray icons)",
+    "A color": "Color",
+    "Ícono junto al reloj:": "Tray icon:",
+    "ℹ Los mandos GuliKit tienen su propia calibración interna: con el mando encendido, mantén "
+    "<b>L + R + A + ← (izquierda de la cruceta)</b> durante 2 segundos, hasta que vibre una vez. "
+    "Conviene hacerla antes de calibrar aquí, y el fabricante la pide siempre después de "
+    "actualizar el firmware.":
+        "ℹ GuliKit controllers have their own built-in calibration: with the controller on, hold "
+        "<b>L + R + A + ← (D-pad left)</b> for 2 seconds until it vibrates once. It's best to do it before "
+        "calibrating here, and the manufacturer asks for it after every firmware update.",
     "ℹ Este mando envía los botones en un orden distinto al habitual (pasa con algunos mandos por "
     "Bluetooth). PadLab aplicó la distribución conocida; si algún botón no coincide en la prueba o "
     "en el mando virtual, usa <b>Asignar botones</b>.":
@@ -512,6 +584,68 @@ def safe_hidden_entry(dev, mode, sysp):
     return bool(_NODE_RE.match(dev) and _SYS_RE.match(sysp)) and mode & ~0o666 == 0 and mode & 0o600 == 0o600
 
 
+def helper_ready():
+    """True si está instalada la opción sin contraseña (ayudante + regla de polkit)."""
+    return os.access(HELPER_PATH, os.X_OK) and os.path.exists(POLICY_PATH)
+
+
+def bundled(name):
+    """Contenido de un archivo que viene con PadLab (padlab-helper, la regla de polkit)."""
+    try:
+        with open(os.path.join(HERE, name), encoding="utf-8") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+def helper_outdated():
+    try:
+        with open(HELPER_PATH, encoding="utf-8") as fh:
+            return bundled("padlab-helper") not in (None, fh.read())
+    except OSError:
+        return False
+
+
+def _wait(proc):
+    """Espera un proceso (pkexec) sin congelar la ventana mientras se escribe la contraseña."""
+    app = QApplication.instance()
+    while proc.poll() is None:
+        if app is not None:
+            app.processEvents(QEventLoop.ExcludeUserInputEvents, 50)
+        time.sleep(0.03)
+    return proc.communicate()
+
+
+def run_helper(args):
+    """Ejecuta el ayudante con pkexec (sin contraseña si la regla de polkit está instalada)."""
+    if not shutil.which("pkexec"):
+        return False, T("No encontré pkexec (polkit); no puedo pedir permisos de administrador.")
+    proc = subprocess.Popen(["pkexec", HELPER_PATH] + list(args), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    out, err = _wait(proc)
+    if proc.returncode in (126, 127):
+        return False, T("Se canceló la autorización.")
+    if proc.returncode != 0:
+        return False, (err or out or T("Error desconocido")).strip()
+    return True, ""
+
+
+def hide_nodes(devs):
+    if helper_ready():
+        return run_helper(["hide"] + list(devs))
+    return run_as_root({}, "chmod 600 " + " ".join(shlex.quote(d) for d in devs))
+
+
+def restore_nodes(entries):
+    """entries = [(nodo, permiso original, ruta /sys)]: devuelve cada permiso y avisa 'conectado'."""
+    entries = [en for en in entries if safe_hidden_entry(*en)]
+    if not entries:
+        return True, ""
+    if helper_ready():
+        return run_helper(["restore"] + [f"{d}:{m & 0o777:o}" for d, m, _ in entries])
+    return run_as_root({}, restore_cmd(entries))
+
+
 def restore_cmd(entries):
     """Comando (como root) que devuelve a cada nodo su permiso original y avisa al sistema que el mando
     "se conectó" otra vez (como al enchufarlo), para que Steam/SDL/Wine lo vuelvan a abrir."""
@@ -540,12 +674,7 @@ def run_as_root(files, after_cmd):
     parts.append(after_cmd)
     proc = subprocess.Popen(["pkexec", "/bin/sh", "-c", " && ".join(parts)], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
-    app = QApplication.instance()
-    while proc.poll() is None:                 # mientras se escribe la contraseña la ventana sigue respondiendo
-        if app is not None:
-            app.processEvents(QEventLoop.ExcludeUserInputEvents, 50)
-        time.sleep(0.03)
-    out, err = proc.communicate()
+    out, err = _wait(proc)
     r = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     shutil.rmtree(tmpdir, ignore_errors=True)
     if r.returncode in (126, 127):
@@ -1041,6 +1170,7 @@ class PadView(QWidget):
         super().__init__()
         self.pad = None
         self.family = "generic"
+        self.names = "generic"
         self.colors = "oscuro"
         self.finish = "relieve"
         self._shapes = {k: build_shape(v["body"]) for k, v in LAYOUTS.items()}
@@ -1048,8 +1178,9 @@ class PadView(QWidget):
         self.setMinimumSize(420, 260)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
-    def set_pad(self, pad, family):
+    def set_pad(self, pad, family, names=None):
         self.pad, self.family = pad, family
+        self.names = names if names in LABELS else family
         self.update()
 
     def set_colors(self, key):
@@ -1073,7 +1204,7 @@ class PadView(QWidget):
         self.c = {k: QColor(v) for k, v in BODY_COLORS[self.colors].items() if k != "name"}
         self._prepare_finish()
         L = LAYOUTS[self.family]
-        lab = labels(self.family)
+        lab = labels(self.names)
         pad = self.pad
         body = self._shapes[self.family]
 
@@ -1115,8 +1246,10 @@ class PadView(QWidget):
 
         face, g = QPointF(*L["face"]), L["gap"]
         std = pad is None or pad.standard_buttons
-        for role, off in (("north", (0, -g)), ("south", (0, g)), ("west", (-g, 0)), ("east", (g, 0))):
-            self._round(p, face + QPointF(*off), 17, lab[role] if std else "", self._pressed(role),
+        spot = dict(north=(0, -g), south=(0, g), west=(-g, 0), east=(g, 0))
+        where = face_positions(self.names, self.family)
+        for role in ("north", "south", "west", "east"):
+            self._round(p, face + QPointF(*spot[where[role]]), 17, lab[role] if std else "", self._pressed(role),
                         symbol=self.family == "playstation", face=True)
 
         for role in ("select", "start"):
@@ -1130,7 +1263,9 @@ class PadView(QWidget):
                     accent_ring=True)
         if L["capture"]:
             r = QRectF(*L["capture"])
-            on = pad is not None and e.BTN_Z in pad.pressed
+            # BTN_Z es "captura" en el driver de Nintendo; si el mando lo usa para otro botón (R en los
+            # GuliKit por Bluetooth), la captura no se enciende con él
+            on = pad is not None and e.BTN_Z in pad.pressed and e.BTN_Z not in pad.code_role
             self._key(p, r, 4, on)
             p.setPen(Qt.NoPen)
             p.setBrush(self.t["label"])
@@ -1781,17 +1916,32 @@ class Main(QMainWindow):
         top = QHBoxLayout()
         top.addWidget(QLabel(T("<b>Mando:</b>")))
         self.cb_pad = QComboBox()
-        self.cb_pad.setMinimumWidth(380)
+        self.cb_pad.setMinimumWidth(200)
         self.cb_pad.currentIndexChanged.connect(self._select)
         top.addWidget(self.cb_pad, 1)
         top.addSpacing(16)
         self.settings = QSettings("padlab", "padlab")
-        top.addWidget(QLabel(T("Estilo del mando:")))
+        top.addWidget(QLabel(T("Estilo:")))
         self.cb_family = QComboBox()
         for k, v in FAMILIES.items():
             self.cb_family.addItem(T(v), k)
         self.cb_family.currentIndexChanged.connect(self._family_changed)
         top.addWidget(self.cb_family)
+        top.addSpacing(8)
+        top.addWidget(QLabel(T("Nombres:")))
+        self.cb_names = QComboBox()
+        for k, v in NAME_SETS.items():
+            self.cb_names.addItem(T(v), k)
+        self.cb_names.setToolTip(T("Cómo se llaman los botones en tu mando. Se recuerda para cada modelo."))
+        self.cb_names.currentIndexChanged.connect(self._names_changed)
+        top.addWidget(self.cb_names)
+        # Que la barra no obligue a una ventana ancha: los selectores se achican y la lista desplegable
+        # sigue mostrando el texto completo.
+        for cb, chars in ((self.cb_pad, 16), (self.cb_names, 9)):
+            cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            cb.setMinimumContentsLength(chars)
+            cb.view().setTextElideMode(Qt.ElideNone)
+        self._fit_popup(self.cb_names)
         top.addSpacing(8)
         top.addWidget(QLabel(T("Color:")))
         self.cb_color = QComboBox()
@@ -1946,6 +2096,7 @@ class Main(QMainWindow):
             conn = {e.BUS_USB: "USB", e.BUS_BLUETOOTH: "Bluetooth"}.get(pad.bus, T("otro"))
             self.cb_pad.addItem(f"{pad.name}  ·  {conn}  ·  {pad.key_id}", path)
         self.cb_pad.blockSignals(False)
+        self._fit_popup(self.cb_pad)
         self._update_tray()
         if self.pads:
             idx = max(0, self.cb_pad.findData(keep)) if keep else 0
@@ -1970,6 +2121,7 @@ class Main(QMainWindow):
             self.current.listeners.remove(self._calib_listener)
         self.current = self.pads[path]
         self.calib_state = None
+        self._load_names()
         self._update_layout_note()
         self._fill_test_tab()
         self._fill_info_tab()
@@ -1991,7 +2143,7 @@ class Main(QMainWindow):
     def family(self):
         sel = self.cb_family.currentData()
         if sel == "auto" and self.current:
-            return self.current.auto_family
+            return auto_draw_family(self.current.name, self.current.auto_family)
         return sel if sel != "auto" else "generic"
 
     def _finish_changed(self):
@@ -2008,6 +2160,34 @@ class Main(QMainWindow):
         if self.current:
             self._fill_test_tab()
             self._fill_info_tab()
+            self._fill_virtual_tab()
+
+    def names(self):
+        """Juego de nombres de botones para el mando actual (elegido por el usuario o automático)."""
+        sel = self.cb_names.currentData() if hasattr(self, "cb_names") else "auto"
+        if sel and sel != "auto" and sel in LABELS:
+            return sel
+        pad = self.current
+        return auto_names(pad.name if pad else "", self.family(), pad.driver if pad else "")
+
+    def _names_changed(self):
+        pad = self.current
+        if not pad or getattr(self, "_loading_names", False):
+            return
+        self.settings.setValue(f"names/{pad.key_id}", self.cb_names.currentData())
+        self._fill_test_tab()
+        self._fill_virtual_tab()
+
+    def _fit_popup(self, cb):
+        cb.view().setMinimumWidth(max(cb.width(), cb.view().sizeHintForColumn(0) + 32))
+
+    def _load_names(self):
+        """Al elegir un mando, poner el selector en lo que se guardó para ese modelo."""
+        pad = self.current
+        key = self.settings.value(f"names/{pad.key_id}", "auto") if pad else "auto"
+        self._loading_names = True
+        self.cb_names.setCurrentIndex(max(0, self.cb_names.findData(key)))
+        self._loading_names = False
 
     # ---------------------------------------------------------- pestaña Prueba
     def _build_test_tab(self):
@@ -2034,6 +2214,9 @@ class Main(QMainWindow):
         left.addWidget(self.lbl_generic)
         row = QHBoxLayout()
         self.lbl_rate = QLabel()
+        self.lbl_rate.setWordWrap(True)                  # en ventanas angostas pasa a dos líneas
+        self.lbl_rate.setMinimumWidth(120)
+        self.lbl_rate.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         row.addWidget(self.lbl_rate, 1)
         self.btn_rum = []
         for text, s, wk in (("Vibrar: motor fuerte", 1.0, 0.0), ("Motor débil", 0.0, 1.0), ("Ambos", 1.0, 1.0)):
@@ -2079,7 +2262,7 @@ class Main(QMainWindow):
 
     def _fill_test_tab(self):
         pad, fam = self.current, self.family()
-        self.view.set_pad(pad, fam)
+        self.view.set_pad(pad, fam, self.names())
         self.lbl_generic.setVisible(not pad.standard_buttons)
         for b in self.btn_rum:
             b.setEnabled(pad.can_rumble)
@@ -2098,11 +2281,11 @@ class Main(QMainWindow):
             if item.widget():
                 item.widget().deleteLater()
         self.btn_labels = {}
-        lab = labels(fam)
+        lab = labels(self.names())
         for i, code in enumerate(pad.keys):
             role = pad.code_role.get(code)
             text = f"{lab[role]}  ·  {code_name(e.EV_KEY, code, pad.letter_names)}" if role else code_name(e.EV_KEY, code, pad.letter_names)
-            if code == e.BTN_Z and fam == "nintendo":
+            if code == e.BTN_Z and fam == "nintendo" and not role:
                 text = T("Captura") + f"  ·  {code_name(e.EV_KEY, code)}"
             if code in GRIP_BTNS:
                 text = T("Paleta") + f" {REAR_LABELS[fam][code]}  ·  {code_name(e.EV_KEY, code)}"
@@ -2155,7 +2338,7 @@ class Main(QMainWindow):
         self.tray = None
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        self.tray = QSystemTrayIcon(app_icon(), self)
+        self.tray = QSystemTrayIcon(tray_icon(self.settings.value("tray_icon", "mono")), self)
         menu = QMenu()
         self.act_show = menu.addAction(T("Abrir PadLab"))
         self.act_show.triggered.connect(self.show_window)
@@ -2280,11 +2463,43 @@ class Main(QMainWindow):
         self.chk_notify.toggled.connect(lambda on: self.settings.setValue("notify", "true" if on else "false"))
         for c in (self.chk_bg, self.chk_autostart, self.chk_notify):
             gv.addWidget(c)
+        self.cb_trayicon = QComboBox()
+        self.cb_trayicon.addItem(T("Monocromo (como los demás íconos de la bandeja)"), "mono")
+        self.cb_trayicon.addItem(T("A color"), "color")
+        self.cb_trayicon.setCurrentIndex(max(0, self.cb_trayicon.findData(self.settings.value("tray_icon", "mono"))))
+        self.cb_trayicon.currentIndexChanged.connect(self._tray_icon_changed)
+        ti = QHBoxLayout()
+        ti.addWidget(QLabel(T("Ícono junto al reloj:")))
+        ti.addWidget(self.cb_trayicon)
+        ti.addStretch(1)
+        gv.addLayout(ti)
         if not getattr(self, "tray", None):
             warn = QLabel(T("⚠ Tu escritorio no tiene bandeja del sistema: al cerrar la ventana, PadLab se cerrará."))
             warn.setStyleSheet("color:#f67400;")
             gv.addWidget(warn)
         v.addWidget(g)
+
+        gp = QGroupBox(T("Contraseña"))
+        gpv = QVBoxLayout(gp)
+        self.chk_nopass = QCheckBox(T("Ocultar y volver a mostrar el mando sin pedir la contraseña"))
+        self.chk_nopass.setChecked(helper_ready())
+        self.chk_nopass.toggled.connect(self._nopass_changed)
+        gpv.addWidget(self.chk_nopass)
+        self.lbl_nopass = QLabel(T(
+            "Instala un ayudante que <b>solo</b> puede ocultar o volver a mostrar <b>mandos de juego</b> (nunca "
+            "teclados, ratones ni otros archivos) y deja usarlo sin contraseña a quien está frente a la PC. "
+            "Pide tu contraseña una vez para instalarlo; al desmarcar se quita."))
+        self.lbl_nopass.setWordWrap(True)
+        self.lbl_nopass.setStyleSheet("color:#9aa3ad;font-size:12px;")
+        gpv.addWidget(self.lbl_nopass)
+        self.btn_helper_update = QPushButton(T("Actualizar el ayudante a esta versión de PadLab"))
+        self.btn_helper_update.clicked.connect(lambda: self._install_helper(True))
+        self.btn_helper_update.setVisible(helper_ready() and helper_outdated())
+        gpv.addWidget(self.btn_helper_update)
+        if bundled("padlab-helper") is None or bundled("io.github.mbejutactico.padlab.policy") is None:
+            self.chk_nopass.setEnabled(False)
+            self.chk_nopass.setToolTip(T("Falta padlab-helper junto a PadLab: reinstala con install.sh."))
+        v.addWidget(gp)
 
         about = QLabel(f"<b>{APP_NAME} {APP_VERSION}</b><br>"
                        + T("Probar, calibrar y diagnosticar mandos de juego en Linux.") + "<br>"
@@ -2309,6 +2524,37 @@ class Main(QMainWindow):
         # Primero se cierra esta ventana y se devuelve el mando real (puede pedir la contraseña); recién
         # después se abre la nueva, así no la encuentra oculta ni compiten por el mando.
         self.quit_app(relaunch=True)
+
+    def _nopass_changed(self, on):
+        if on == helper_ready():
+            return
+        ok = self._install_helper(on)
+        self.chk_nopass.blockSignals(True)
+        self.chk_nopass.setChecked(helper_ready())
+        self.chk_nopass.blockSignals(False)
+        if on and ok:
+            self.notify(APP_NAME, T("Listo: el mando se ocultará y se mostrará sin pedir la contraseña."))
+
+    def _install_helper(self, on):
+        """Instala (o quita) el ayudante y la regla de polkit. Pide la contraseña una vez."""
+        if on:
+            files = {HELPER_PATH: bundled("padlab-helper"),
+                     POLICY_PATH: bundled("io.github.mbejutactico.padlab.policy")}
+            if None in files.values():
+                QMessageBox.warning(self, APP_NAME, T("Falta padlab-helper junto a PadLab: reinstala con install.sh."))
+                return False
+            ok, msg = run_as_root(files, f"chown root:root {HELPER_PATH} && chmod 755 {HELPER_PATH}")
+        else:
+            ok, msg = run_as_root({HELPER_PATH: None, POLICY_PATH: None}, "true")
+        if not ok:
+            QMessageBox.warning(self, APP_NAME, T("No se pudo cambiar la opción:") + f"\n{msg}")
+        self.btn_helper_update.setVisible(helper_ready() and helper_outdated())
+        return ok
+
+    def _tray_icon_changed(self):
+        self.settings.setValue("tray_icon", self.cb_trayicon.currentData())
+        if getattr(self, "tray", None):
+            self.tray.setIcon(tray_icon(self.settings.value("tray_icon", "mono")))
 
     def _theme_changed(self):
         key = self.cb_theme.currentData()
@@ -2455,7 +2701,7 @@ class Main(QMainWindow):
                                     + "</span>")
         self.lbl_vgeneric.setVisible(not pad.standard_buttons and pad.key_id not in self.mappings)
         mapping = self._mapping_for(pad)
-        lab = labels(self.family())
+        lab = labels(self.names())
         for i, role in enumerate(VIRTUAL_ROLES):
             self.tbl_map.setItem(i, 0, QTableWidgetItem(T(ROLE_TEXT[role])))
             code = mapping.get(role)
@@ -2535,7 +2781,7 @@ class Main(QMainWindow):
         if not entries:
             return
         # PadLab ya tiene el mando abierto, así que lo sigue leyendo; los juegos ya no pueden abrirlo.
-        ok, msg = run_as_root({}, "chmod 600 " + " ".join(shlex.quote(d) for d, _, _ in entries))
+        ok, msg = hide_nodes([d for d, _, _ in entries])
         if ok:
             self.hidden[pad.path] = entries
             self._persist_hidden()
@@ -2554,7 +2800,7 @@ class Main(QMainWindow):
         if not pads:
             return True
         entries = [en for pd in pads for en in self.hidden[pd.path]]
-        ok, msg = run_as_root({}, restore_cmd(entries))
+        ok, msg = restore_nodes(entries)
         if ok:
             for pd in pads:
                 self.hidden.pop(pd.path, None)
@@ -2600,7 +2846,7 @@ class Main(QMainWindow):
         # solo los nodos que siguen ocultos (si se reconectó o reinició, ya tienen permisos nuevos)
         entries = [en for en in entries if os.path.exists(en[0]) and stat.S_IMODE(os.stat(en[0]).st_mode) == 0o600]
         if entries:
-            ok, _ = run_as_root({}, restore_cmd(entries))
+            ok, _ = restore_nodes(entries)
             if not ok:
                 return                          # se intenta de nuevo la próxima vez
             time.sleep(0.3)                     # que udev termine de aplicar los permisos
@@ -2712,6 +2958,11 @@ class Main(QMainWindow):
         self.lbl_calib = QLabel()
         row.addWidget(self.lbl_calib, 1)
         v.addLayout(row)
+        self.lbl_brand_calib = QLabel()
+        self.lbl_brand_calib.setWordWrap(True)
+        self.lbl_brand_calib.setStyleSheet("background:#123a5c;color:#d6ecff;padding:8px;border-radius:6px;")
+        self.lbl_brand_calib.hide()
+        v.addWidget(self.lbl_brand_calib)
         self.tbl_cal = QTableWidget(0, 7)
         self.tbl_cal.setHorizontalHeaderLabels(
             [T(x) for x in ("Eje", "Mín. medido", "Máx. medido", "Reposo", "Ruido", "Deriva", "Zona muerta actual")])
@@ -2758,6 +3009,15 @@ class Main(QMainWindow):
 
     def _fill_calib_tab(self):
         pad = self.current
+        if "gulikit" in pad.name.lower():
+            self.lbl_brand_calib.setText(T(
+                "ℹ Los mandos GuliKit tienen su propia calibración interna: con el mando encendido, mantén "
+                "<b>L + R + A + ← (izquierda de la cruceta)</b> durante 2 segundos, hasta que vibre una vez. "
+                "Conviene hacerla antes de calibrar aquí, y el fabricante la pide siempre después de "
+                "actualizar el firmware."))
+            self.lbl_brand_calib.show()
+        else:
+            self.lbl_brand_calib.hide()
         self.cal = {code: {} for code in self._stick_axes()}
         if pad.left:
             self.sp_dz_l.setValue(round(pad.deadzone(pad.left[0]) * 100))
@@ -3099,6 +3359,36 @@ class Main(QMainWindow):
         else:
             QMessageBox.warning(self, APP_NAME, T("No se pudo crear la regla:") + f"\n{msg}")
         QTimer.singleShot(800, self._refresh_diag)
+
+
+def tray_icon(kind="mono"):
+    """Ícono de la bandeja. 'mono' usa el ícono simbólico del tema (KDE/GNOME lo pintan del color del
+    panel); si el tema no lo tiene, dibuja una silueta de mando de un solo color."""
+    if kind != "mono":
+        return app_icon()
+    for name in ("input-gaming-symbolic", "applications-games-symbolic"):
+        icon = QIcon.fromTheme(name)
+        if not icon.isNull():
+            return icon
+    color = QApplication.palette().color(QPalette.WindowText)
+    icon = QIcon()
+    for size in (16, 22, 24, 32, 48, 64):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        k = size / 24.0
+        body = QPainterPath()
+        body.addRoundedRect(QRectF(2 * k, 7 * k, 20 * k, 11 * k), 5 * k, 5 * k)
+        holes = QPainterPath()
+        holes.addRect(QRectF(5.5 * k, 11.5 * k, 5 * k, 1.6 * k))          # cruceta
+        holes.addRect(QRectF(7.2 * k, 9.8 * k, 1.6 * k, 5 * k))
+        holes.addEllipse(QPointF(16 * k, 11 * k), 1.2 * k, 1.2 * k)        # botones
+        holes.addEllipse(QPointF(18.4 * k, 13.4 * k), 1.2 * k, 1.2 * k)
+        p.fillPath(body.subtracted(holes), color)
+        p.end()
+        icon.addPixmap(pm)
+    return icon
 
 
 def app_icon():
