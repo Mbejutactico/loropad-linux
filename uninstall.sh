@@ -3,6 +3,17 @@
 set -uo pipefail
 
 info() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
+warn() { printf '\033[1;33mAVISO:\033[0m %s\n' "$*"; }
+
+# Ejecuta como administrador: sudo si hay terminal; si no (lanzado desde otra app o un agente sin
+# terminal) la ventana de contraseña del sistema (pkexec). Devuelve error si no se puede.
+as_root() {
+  if [[ $EUID -eq 0 ]]; then "$@"
+  elif [[ -t 0 ]] && command -v sudo >/dev/null; then sudo "$@"
+  elif command -v pkexec >/dev/null && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then pkexec "$@"
+  else return 1
+  fi
+}
 
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/padlab"
 
@@ -25,8 +36,14 @@ if [[ -s "$CONF/hidden.list" ]]; then
   done < "$CONF/hidden.list"
   if [[ ${#SYSS[@]} -gt 0 ]]; then
     info "Volviendo a mostrar a los juegos el mando que PadLab tenía oculto (pide tu contraseña)..."
-    for ((i = 0; i < ${#CMDS[@]}; i += 2)); do sudo chmod "${CMDS[i]}" "${CMDS[i+1]}"; done
-    sudo udevadm trigger --action=add "${SYSS[@]}" 2>/dev/null || true
+    # Un solo pedido de contraseña para todo
+    SCRIPT=""
+    for ((i = 0; i < ${#CMDS[@]}; i += 2)); do SCRIPT+="chmod ${CMDS[i]} $(printf %q "${CMDS[i+1]}"); "; done
+    SCRIPT+="udevadm trigger --action=add $(printf '%q ' "${SYSS[@]}") 2>/dev/null; true"
+    if ! as_root /bin/sh -c "$SCRIPT"; then
+      warn "No se pudo volver a mostrar el mando (hacía falta tu contraseña)."
+      warn "Desconéctalo y vuelve a conectarlo para que funcione en los juegos."
+    fi
   fi
 fi
 
@@ -52,9 +69,11 @@ if [[ ${#EXIST[@]} -gt 0 ]]; then
   printf '   %s\n' "${EXIST[@]}"
   read -rp "¿Quitarlos también? Los mandos volverán a sus valores de fábrica [s/N]: " r
   if [[ "$r" =~ ^[sSyY]$ ]]; then
-    sudo rm -f "${EXIST[@]}" && sudo systemd-hwdb update && sudo udevadm control --reload-rules \
-      && sudo udevadm trigger --subsystem-match=input --action=change
-    info "Ajustes del sistema quitados. Reconecta los mandos para volver a los valores de fábrica."
+    if as_root /bin/sh -c "rm -f $(printf '%q ' "${EXIST[@]}") && systemd-hwdb update && udevadm control --reload-rules && udevadm trigger --subsystem-match=input --action=change"; then
+      info "Ajustes del sistema quitados. Reconecta los mandos para volver a los valores de fábrica."
+    else
+      warn "No se pudieron quitar (hacía falta tu contraseña). Puedes borrarlos después con sudo rm."
+    fi
   else
     info "Se mantienen; puedes borrarlos después con sudo rm."
   fi

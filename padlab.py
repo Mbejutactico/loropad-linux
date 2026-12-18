@@ -29,7 +29,7 @@ except ImportError:  # pragma: no cover
     print("Falta python-evdev. Instálalo (Arch: python-evdev · Debian/Ubuntu: python3-evdev).")
     sys.exit(1)
 
-from PySide6.QtCore import (QLibraryInfo, QLocale, QPointF, QProcess, QRectF, QSettings, QSocketNotifier, Qt,
+from PySide6.QtCore import (QEventLoop, QLibraryInfo, QLocale, QPointF, QProcess, QRectF, QSettings, QSocketNotifier, Qt,
                             QTimer, QTranslator)
 from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
                            QPalette, QPen, QRadialGradient)
@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "PadLab"
-APP_VERSION = "0.2.3"
+APP_VERSION = "0.2.4"
 APP_URL = "https://github.com/Mbejutactico/padlab-linux"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "padlab")
 CALIB_FILE = os.path.join(CONF_DIR, "calibration.json")
@@ -91,6 +91,23 @@ XPAD_ROLE_CODES = dict(ROLE_CODES, north=e.BTN_Y, west=e.BTN_X)
 
 def role_codes_for(driver):
     return dict(XPAD_ROLE_CODES) if driver in LETTER_ORDER_DRIVERS else dict(ROLE_CODES)
+
+
+# Algunos mandos tipo Xbox por Bluetooth (p. ej. GuliKit XW, mandos Xbox con firmware viejo) llegan por el
+# driver HID genérico con los botones numerados en orden, no por su función: X = BTN_C, Y = BTN_NORTH,
+# LB = BTN_WEST, RB = BTN_Z… Se reconoce porque un mando Xbox no tiene botones C ni Z.
+# Vista, Menú, L3, R3 y Xbox siguen ese mismo orden; si algún modelo difiere, el asistente lo corrige.
+BT_HID_ROLE_CODES = dict(south=e.BTN_SOUTH, east=e.BTN_EAST, west=e.BTN_C, north=e.BTN_NORTH,
+                         tl=e.BTN_WEST, tr=e.BTN_Z, select=e.BTN_TL, start=e.BTN_TR,
+                         thumbl=e.BTN_TL2, thumbr=e.BTN_TR2, mode=e.KEY_MENU)
+
+
+def button_layout(vid, family, keys):
+    """'bt-hid' si el mando usa la numeración en orden de arriba; None si usa la estándar."""
+    if (vid == 0x045E or family == "xbox") and e.BTN_C in keys and e.BTN_Z in keys \
+            and e.BTN_THUMBL not in keys:
+        return "bt-hid"
+    return None
 
 GAMEPAD_BTN_RANGE = range(0x120, 0x140)        # BTN_JOYSTICK (0x120) … BTN_THUMBR (0x13e)
 DPAD_BTNS = (e.BTN_DPAD_UP, e.BTN_DPAD_DOWN, e.BTN_DPAD_LEFT, e.BTN_DPAD_RIGHT)
@@ -315,6 +332,13 @@ EN = {
     "El mando Xbox virtual vuelve a responder.": "The virtual Xbox controller is responding again.",
     "Xbox virtual esperando al mando": "virtual Xbox waiting for the controller",
     "Apagar mando Xbox virtual en espera": "Turn off the waiting virtual Xbox controller",
+    "Asignar botones": "Map buttons",
+    "ℹ Este mando envía los botones en un orden distinto al habitual (pasa con algunos mandos por "
+    "Bluetooth). PadLab aplicó la distribución conocida; si algún botón no coincide en la prueba o "
+    "en el mando virtual, usa <b>Asignar botones</b>.":
+        "ℹ This controller sends its buttons in an unusual order (some controllers do this over Bluetooth). "
+        "PadLab applied the known layout; if any button doesn't match in the test or in the virtual "
+        "controller, use <b>Map buttons</b>.",
     "PadLab sigue en segundo plano": "PadLab is still running in the background",
     "Haz clic en el ícono junto al reloj para abrirlo, o clic derecho → Salir.":
         "Click the icon next to the clock to open it, or right-click → Quit.",
@@ -514,7 +538,15 @@ def run_as_root(files, after_cmd):
         os.chmod(tmp, 0o644)
         parts.append(f"install -D -m 644 {shlex.quote(tmp)} {shlex.quote(dest)}")
     parts.append(after_cmd)
-    r = subprocess.run(["pkexec", "/bin/sh", "-c", " && ".join(parts)], capture_output=True, text=True)
+    proc = subprocess.Popen(["pkexec", "/bin/sh", "-c", " && ".join(parts)], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    app = QApplication.instance()
+    while proc.poll() is None:                 # mientras se escribe la contraseña la ventana sigue respondiendo
+        if app is not None:
+            app.processEvents(QEventLoop.ExcludeUserInputEvents, 50)
+        time.sleep(0.03)
+    out, err = proc.communicate()
+    r = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
     shutil.rmtree(tmpdir, ignore_errors=True)
     if r.returncode in (126, 127):
         return False, T("Se canceló la autorización.")
@@ -537,11 +569,16 @@ class Pad:
         self.bus = self.dev.info.bustype
         self.driver = sys_driver(self.event)
         self.auto_family = detect_family(self.vid, self.name, self.driver)
-        self.role_codes = role_codes_for(self.driver)
-        self.code_role = {v: k for k, v in self.role_codes.items()}
         self.letter_names = self.driver in LETTER_ORDER_DRIVERS
         caps = self.dev.capabilities(absinfo=True)
         self.keys = sorted(caps.get(e.EV_KEY, []))
+        self.layout = button_layout(self.vid, self.auto_family, self.keys)
+        if self.layout == "bt-hid":
+            self.base_role_codes = {r: c for r, c in BT_HID_ROLE_CODES.items() if c in self.keys}
+        else:
+            self.base_role_codes = role_codes_for(self.driver)
+        self.custom_map = False
+        self.set_role_codes(self.base_role_codes)
         self.absinfo = {code: ai for code, ai in caps.get(e.EV_ABS, [])}
         self.original_absinfo = dict(self.absinfo)
         self.can_rumble = e.FF_RUMBLE in self.dev.capabilities().get(e.EV_FF, [])
@@ -555,6 +592,23 @@ class Pad:
         self.notifier.activated.connect(self._read)
         self.disconnected = False
         self._map_axes()
+
+    def set_role_codes(self, codes):
+        self.role_codes = dict(codes)
+        self.code_role = {v: k for k, v in self.role_codes.items()}
+        self.dirty = True
+
+    def apply_mapping(self, mapping):
+        """Asignación hecha con el asistente (botón de Xbox -> código): la usan la pantalla y el mando virtual."""
+        if not mapping:
+            self.custom_map = False
+            self.set_role_codes(self.base_role_codes)
+            return
+        used = set(mapping.values())
+        codes = {r: c for r, c in self.base_role_codes.items() if c not in used and r not in mapping}
+        codes.update({r: int(c) for r, c in mapping.items()})
+        self.custom_map = True
+        self.set_role_codes(codes)
 
     # --- ejes según el tipo de mando ---
     def _map_axes(self):
@@ -725,7 +779,7 @@ def uinput_ready():
 def default_mapping(pad):
     """Mapeo rol -> código. Mandos estándar: directo. Genéricos: una suposición (mejor usar el asistente)."""
     if pad.standard_buttons:
-        return {r: pad.role_codes[r] for r in VIRTUAL_ROLES if pad.role_codes[r] in pad.keys}
+        return {r: pad.role_codes[r] for r in VIRTUAL_ROLES if pad.role_codes.get(r) in pad.keys}
     generic = [c for c in pad.keys if c in GAMEPAD_BTN_RANGE]
     order = ("south", "east", "west", "north", "tl", "tr", "tl2", "tr2", "select", "start", "thumbl", "thumbr", "mode")
     return dict(zip(order, generic))
@@ -1007,7 +1061,7 @@ class PadView(QWidget):
         self.update()
 
     def _pressed(self, role):
-        return self.pad is not None and self.pad.role_codes[role] in self.pad.pressed
+        return self.pad is not None and self.pad.role_codes.get(role) in self.pad.pressed
 
     # ------------------------------------------------------------------ dibujo
     def paintEvent(self, _):
@@ -1762,6 +1816,21 @@ class Main(QMainWindow):
         self.banner.hide()
         lay.addWidget(self.banner)
 
+        self.layout_note = QWidget()
+        ln = QHBoxLayout(self.layout_note)
+        ln.setContentsMargins(10, 6, 10, 6)
+        self.layout_note.setObjectName("layoutNote")       # el color solo para el fondo, no para el botón
+        self.layout_note.setStyleSheet("#layoutNote{background:#123a5c;border-radius:6px;}")
+        self.layout_note_lbl = QLabel()
+        self.layout_note_lbl.setWordWrap(True)
+        self.layout_note_lbl.setStyleSheet("color:#d6ecff;")
+        ln.addWidget(self.layout_note_lbl, 1)
+        self.layout_note_btn = QPushButton(T("Asignar botones"))
+        self.layout_note_btn.clicked.connect(self._virtual_wizard)
+        ln.addWidget(self.layout_note_btn)
+        self.layout_note.hide()
+        lay.addWidget(self.layout_note)
+
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs, 1)
         self._build_test_tab()
@@ -1826,6 +1895,9 @@ class Main(QMainWindow):
         self._update_banner()
 
     def _on_pad_connected(self, pad):
+        saved = self.mappings.get(pad.key_id) if isinstance(getattr(self, "mappings", None), dict) else None
+        if saved:
+            pad.apply_mapping({r: int(c) for r, c in saved.items()})
         entry = self.calib.get(pad.key_id) if isinstance(getattr(self, "calib", None), dict) else None
         if entry is not None and not entry.get("key") and pad.match_key:
             entry["key"] = pad.match_key        # se usa la próxima vez que se escriba la regla del sistema
@@ -1898,11 +1970,23 @@ class Main(QMainWindow):
             self.current.listeners.remove(self._calib_listener)
         self.current = self.pads[path]
         self.calib_state = None
+        self._update_layout_note()
         self._fill_test_tab()
         self._fill_info_tab()
         self._fill_calib_tab()
         self._fill_virtual_tab()
         self._update_tray()
+
+    def _update_layout_note(self):
+        pad = self.current
+        if pad and pad.layout == "bt-hid" and not pad.custom_map:
+            self.layout_note_lbl.setText(T(
+                "ℹ Este mando envía los botones en un orden distinto al habitual (pasa con algunos mandos por "
+                "Bluetooth). PadLab aplicó la distribución conocida; si algún botón no coincide en la prueba o "
+                "en el mando virtual, usa <b>Asignar botones</b>."))
+            self.layout_note.show()
+        else:
+            self.layout_note.hide()
 
     def family(self):
         sel = self.cb_family.currentData()
@@ -2145,7 +2229,7 @@ class Main(QMainWindow):
         if getattr(self, "tray", None) and self.settings.value("notify", "true") == "true":
             self.tray.showMessage(title, text, app_icon(), 4000)
 
-    def quit_app(self):
+    def quit_app(self, relaunch=False):
         self.quitting = True
         for vx in list(self.virtuals.values()) + [v for q in self.waiting.values() for v in q]:
             vx.close()
@@ -2153,10 +2237,14 @@ class Main(QMainWindow):
         self.waiting.clear()
         if self.hidden:
             self._restore_real([pd for pd in self.pads.values() if pd.path in self.hidden], warn=False)
+        for pd in list(self.pads.values()):
+            pd.close()                                 # soltar los mandos antes de abrir otra ventana
         if getattr(self, "server", None):
-            self.server.close()
+            self.server.close()                        # la nueva instancia no debe encontrar a esta
         if getattr(self, "tray", None):
             self.tray.hide()
+        if relaunch:
+            QProcess.startDetached(sys.executable, [os.path.abspath(__file__)])
         QApplication.quit()
 
     # ------------------------------------------------------------ pestaña Ajustes
@@ -2218,10 +2306,9 @@ class Main(QMainWindow):
     def restart_app(self):
         if self.virtuals:
             QMessageBox.information(self, APP_NAME, T("Se desactivará el mando Xbox virtual durante el reinicio."))
-        if getattr(self, "server", None):
-            self.server.close()                        # la nueva instancia no debe encontrar a esta
-        QProcess.startDetached(sys.executable, [os.path.abspath(__file__)])
-        self.quit_app()
+        # Primero se cierra esta ventana y se devuelve el mando real (puede pedir la contraseña); recién
+        # después se abre la nueva, así no la encuentra oculta ni compiten por el mando.
+        self.quit_app(relaunch=True)
 
     def _theme_changed(self):
         key = self.cb_theme.currentData()
@@ -2569,8 +2656,13 @@ class Main(QMainWindow):
         if dlg.exec() == QDialog.Accepted:
             self.mappings[pad.key_id] = {r: c for r, c in dlg.mapping.items()}
             self._save_mappings()
+            for pd in self.pads.values():          # todos los mandos de ese modelo
+                if pd.key_id == pad.key_id:
+                    pd.apply_mapping(dlg.mapping)
             if pad.path in self.virtuals:
                 self.virtuals[pad.path].map = dict(dlg.mapping)
+            self._update_layout_note()
+            self._fill_test_tab()
             self._fill_virtual_tab()
 
     def _virtual_reset_map(self):
@@ -2578,8 +2670,13 @@ class Main(QMainWindow):
         if pad and pad.key_id in self.mappings:
             del self.mappings[pad.key_id]
             self._save_mappings()
+            for pd in self.pads.values():
+                if pd.key_id == pad.key_id:
+                    pd.apply_mapping(None)
             if pad.path in self.virtuals:
                 self.virtuals[pad.path].map = default_mapping(pad)
+        self._update_layout_note()
+        self._fill_test_tab()
         self._fill_virtual_tab()
 
     def closeEvent(self, ev):

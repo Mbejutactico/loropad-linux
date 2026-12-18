@@ -113,6 +113,10 @@ Busca **PadLab** en el menú de aplicaciones o ejecuta `padlab`.
 
 **Los botones no coinciden con mi mando.** Cambia *Estilo de botones* arriba a la derecha.
 
+**Por Bluetooth, mi mando tiene botones cambiados (por ejemplo, LB enciende la X).** Algunos mandos tipo Xbox (como el GuliKit XW o mandos Xbox con firmware viejo) envían los botones en otro orden por Bluetooth. PadLab lo reconoce y aplica esa distribución; si aun así algún botón no coincide, usa **Asignar botones**: la corrección se aplica a la prueba y al mando virtual, y se recuerda para ese modelo.
+
+**Por Bluetooth, al desconectarse, el personaje sigue caminando unos segundos.** Cuando se corta el Bluetooth, el sistema tarda unos segundos (unos 10) en darse cuenta de que el mando ya no está; hasta entonces no llegan datos nuevos y el juego mantiene lo último que recibió. Apenas el sistema lo detecta, PadLab suelta todos los botones. Por cable no pasa.
+
 **Un juego con Proton/Wine no reconoce mi mando.** Muchos juegos de Windows solo aceptan mandos de Xbox (XInput). Activa el **mando Xbox virtual** en PadLab y después abre el juego. Funciona igual en Steam con Proton y en launchers como Lutris, Heroic, Bottles o Faugus.
 
 **¿El mando Xbox virtual funciona en Wine, Lutris o emuladores?** Sí: es un dispositivo real del sistema que se presenta como un mando de Xbox 360, el tipo de mando que todos reconocen. Si un emulador o juego sigue viendo tu mando original, activa *Ocultar el mando real*.
@@ -145,6 +149,7 @@ Te pregunta si también quieres quitar las calibraciones guardadas y los disposi
 - **Calibrate:** measure stick drift and range, set dead zones, apply for the session or permanently (via udev hwdb, so native games, Wine/Proton and emulators honor it)
 - **Info:** model, vendor, VID:PID, connection, kernel driver and mode (X-input/D-input), battery
 - **Virtual Xbox controller:** turn any controller into a virtual Xbox 360 pad (like Steam Input, without Steam) for Proton/Wine (Steam, Lutris, Heroic, Bottles, Faugus, umu-launcher and any launcher using Proton or Wine) and emulators, with a button-mapping wizard for generic pads and rumble passthrough. If the cable is unplugged, the virtual controller stays alive and resumes on reconnect, so the game never loses it
+- **Bluetooth quirks:** recognizes Xbox-style controllers that send buttons in a different order over Bluetooth (e.g. GuliKit XW); the mapping wizard fixes both the test view and the virtual controller. When a Bluetooth link drops, the system takes ~10 s to notice; until then the game keeps the last input, then PadLab releases every button
 - **Background mode:** keeps running in the system tray when you close the window; can start with your session and turn the virtual controller on automatically
 - **Spanish and English** interface, **light / dark / system** themes
 - **Diagnose:** detect devices that pretend to be joysticks (e.g. some motherboard RGB controllers) and hide them from games with one click
