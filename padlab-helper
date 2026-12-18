@@ -20,8 +20,8 @@ import stat
 import subprocess
 import sys
 
-NODE_RE = re.compile(r"^/dev/(input/(event|js)[0-9]{1,4}|hidraw[0-9]{1,4})$")
-MODE_RE = re.compile(r"^6[0246][0246]$")
+NODE_RE = re.compile(r"/dev/(input/(event|js)[0-9]{1,4}|hidraw[0-9]{1,4})")  # se usa con fullmatch
+MODE_RE = re.compile(r"6[0246][0246]")                                   # se usa con fullmatch
 UDEVADM = "/usr/bin/udevadm" if os.path.exists("/usr/bin/udevadm") else "/bin/udevadm"
 
 
@@ -63,7 +63,7 @@ def is_gamepad(node):
 
 
 def checked_node(node):
-    if not NODE_RE.match(node):
+    if not NODE_RE.fullmatch(node):
         fail(f"ruta no permitida: {node!r}")
     try:
         st = os.lstat(node)
@@ -86,7 +86,7 @@ def main(argv):
             node, mode = item, 0o600
         else:
             node, _, m = item.partition(":")
-            if not MODE_RE.match(m):
+            if not MODE_RE.fullmatch(m):
                 fail(f"permiso no permitido: {m!r}")
             mode = int(m, 8)
         st = checked_node(node)

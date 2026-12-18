@@ -36,13 +36,13 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QImage, QLinearGradient
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
-    QGroupBox, QHBoxLayout, QHeaderView, QLabel, QMainWindow, QMenu, QMessageBox,
+    QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget,
     QSystemTrayIcon, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
 APP_NAME = "PadLab"
-APP_VERSION = "0.2.5"
+APP_VERSION = "0.2.6"
 APP_URL = "https://github.com/Mbejutactico/padlab-linux"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "padlab")
 CALIB_FILE = os.path.join(CONF_DIR, "calibration.json")
@@ -51,7 +51,16 @@ HIDDEN_FILE = os.path.join(CONF_DIR, "hidden.list")
 # Opción "sin contraseña": ayudante restringido + regla de polkit (ver padlab-helper)
 HELPER_PATH = "/usr/local/libexec/padlab-helper"
 POLICY_PATH = "/usr/share/polkit-1/actions/io.github.mbejutactico.padlab.policy"
-HERE = os.path.dirname(os.path.abspath(__file__))   # mandos ocultados que hay que volver a mostrar
+HERE = os.path.dirname(os.path.abspath(__file__))
+# Si PadLab corre desde un AppImage, esta es la ruta del archivo .AppImage (la carpeta interna es temporal)
+APPIMAGE = os.environ.get("APPIMAGE") if os.path.isfile(os.environ.get("APPIMAGE", "")) else None
+
+
+def relaunch_command():
+    """(programa, argumentos) para volver a abrir PadLab: el .AppImage, el lanzador instalado o el script."""
+    if APPIMAGE:
+        return APPIMAGE, []
+    return sys.executable, [os.path.abspath(__file__)]   # mandos ocultados que hay que volver a mostrar
 HWDB_FILE = "/etc/udev/hwdb.d/61-padlab-calibration.hwdb"
 HIDE_RULE_FMT = "/etc/udev/rules.d/61-padlab-hide-{}.rules"
 AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
@@ -397,6 +406,18 @@ EN = {
     "No se pudo cambiar la opción:": "The option could not be changed:",
     "Monocromo (como los demás íconos de la bandeja)": "Monochrome (like the other tray icons)",
     "A color": "Color",
+    "Monocromo claro (para panel oscuro)": "Light monochrome (for a dark panel)",
+    "Monocromo oscuro (para panel claro)": "Dark monochrome (for a light panel)",
+    "Cambiar nombre…": "Rename…",
+    "Cambiar nombre": "Rename controller",
+    "Algunos mandos se anuncian con un nombre genérico (por ejemplo, un GuliKit KingKong 2 Pro aparece como «GuliKit Controller XW»). Ponle el nombre que quieras.":
+        "Some controllers report a generic name (e.g. a GuliKit KingKong 2 Pro shows up as “GuliKit Controller XW”). Give it any name you like.",
+    "Se recuerda para este mando (lo reconoce por su dirección Bluetooth o número de serie).":
+        "It's remembered for this controller (recognized by its Bluetooth address or serial number).",
+    "Se recuerda para todos los mandos de este modelo ({id}).": "It's remembered for every controller of this model ({id}).",
+    "Nombre para «{x}»:": "Name for “{x}”:",
+    "Déjalo vacío para volver al nombre original.": "Leave it empty to go back to the original name.",
+    "(el mando se anuncia como «{x}»)": "(the controller reports itself as “{x}”)",
     "Ícono junto al reloj:": "Tray icon:",
     "ℹ Los mandos GuliKit tienen su propia calibración interna: con el mando encendido, mantén "
     "<b>L + R + A + ← (izquierda de la cruceta)</b> durante 2 segundos, hasta que vibre una vez. "
@@ -581,7 +602,7 @@ _SYS_RE = re.compile(r"^/sys/class/(input/(event|js)\d+|hidraw/hidraw\d+)$")
 def safe_hidden_entry(dev, mode, sysp):
     """La anotación se usa como administrador: solo nodos de mandos y permisos normales (sin ejecución
     ni bits especiales), para que nadie pueda usarla para cambiar permisos de otros archivos."""
-    return bool(_NODE_RE.match(dev) and _SYS_RE.match(sysp)) and mode & ~0o666 == 0 and mode & 0o600 == 0o600
+    return bool(_NODE_RE.fullmatch(dev) and _SYS_RE.fullmatch(sysp)) and mode & ~0o666 == 0 and mode & 0o600 == 0o600
 
 
 def helper_ready():
@@ -693,7 +714,9 @@ class Pad:
         self.path = info["path"]
         self.event = info["event"]
         self.dev = evdev.InputDevice(self.path)
-        self.name = self.dev.name
+        self.name = self.dev.name          # nombre que da el mando (se usa para detectar marca y modelo)
+        self.label = self.name             # nombre que se muestra (el usuario puede cambiarlo)
+        self.uniq = (getattr(self.dev, "uniq", "") or "").strip()
         self.vid, self.pid = self.dev.info.vendor, self.dev.info.product
         self.bus = self.dev.info.bustype
         self.driver = sys_driver(self.event)
@@ -877,6 +900,13 @@ class Pad:
     @property
     def key_id(self):
         return f"{self.vid:04X}:{self.pid:04X}"
+
+    @property
+    def alias_key(self):
+        """Clave del nombre personalizado: por mando (MAC de Bluetooth o número de serie) si el mando la
+        informa; si no, por modelo (VID:PID)."""
+        ident = re.sub(r"[^0-9A-Za-z:._-]", "_", self.uniq)[:64]
+        return f"alias/{ident or self.key_id}"
 
     @property
     def match_key(self):
@@ -1227,7 +1257,7 @@ class PadView(QWidget):
         if pad:
             r = QRectF(*L["badge"])
             self._font(p, 7, bold=True)
-            name = p.fontMetrics().elidedText(pad.name.upper(), Qt.ElideRight, int(r.width()))
+            name = p.fontMetrics().elidedText(getattr(pad, "label", pad.name).upper(), Qt.ElideRight, int(r.width()))
             p.setPen(self.t["badge"])
             p.drawText(r, Qt.AlignCenter, name)
 
@@ -2031,6 +2061,7 @@ class Main(QMainWindow):
                 continue
             try:
                 self.pads[path] = Pad(info)
+                self.pads[path].label = str(self.settings.value(self.pads[path].alias_key, "") or "") or self.pads[path].name
                 self.denied.discard(path)
                 self.ignored.discard(path)
                 self._rebuild_combo(select=path)
@@ -2068,7 +2099,7 @@ class Main(QMainWindow):
             self._after_virtual_change()
             return
         if not self.isVisible():
-            self.notify(T("Mando conectado"), pad.name)
+            self.notify(T("Mando conectado"), pad.label)
         if pad.key_id in self._auto_virtual_ids():
             QTimer.singleShot(300, lambda: self._activate_virtual(pad, auto=True) if pad.path in self.pads else None)
 
@@ -2094,7 +2125,7 @@ class Main(QMainWindow):
         self.cb_pad.clear()
         for path, pad in sorted(self.pads.items()):
             conn = {e.BUS_USB: "USB", e.BUS_BLUETOOTH: "Bluetooth"}.get(pad.bus, T("otro"))
-            self.cb_pad.addItem(f"{pad.name}  ·  {conn}  ·  {pad.key_id}", path)
+            self.cb_pad.addItem(f"{pad.label}  ·  {conn}  ·  {pad.key_id}", path)
         self.cb_pad.blockSignals(False)
         self._fit_popup(self.cb_pad)
         self._update_tray()
@@ -2339,6 +2370,11 @@ class Main(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self.tray = QSystemTrayIcon(tray_icon(self.settings.value("tray_icon", "mono")), self)
+        hints = QApplication.styleHints()
+        if hasattr(hints, "colorSchemeChanged"):          # el escritorio pasó a claro u oscuro
+            hints.colorSchemeChanged.connect(
+                lambda *_: QTimer.singleShot(500, lambda: self.tray.setIcon(tray_icon(self.settings.value("tray_icon", "mono"))))
+                if self.tray else None)
         menu = QMenu()
         self.act_show = menu.addAction(T("Abrir PadLab"))
         self.act_show.triggered.connect(self.show_window)
@@ -2390,7 +2426,7 @@ class Main(QMainWindow):
             on = pad.path in self.virtuals
             self.act_virtual.setEnabled(True)
             self.act_virtual.setText((T("Desactivar mando Xbox virtual") if on else T("Activar mando Xbox virtual"))
-                                     + f"  ({pad.name})")
+                                     + f"  ({pad.label})")
         self.act_waiting.setVisible(bool(self.waiting))
         n = len(self.pads)
         tip = APP_NAME + " — " + (T("{n} mando(s) conectado(s)", n=n) if n else T("sin mandos conectados"))
@@ -2427,7 +2463,7 @@ class Main(QMainWindow):
         if getattr(self, "tray", None):
             self.tray.hide()
         if relaunch:
-            QProcess.startDetached(sys.executable, [os.path.abspath(__file__)])
+            QProcess.startDetached(*relaunch_command())
         QApplication.quit()
 
     # ------------------------------------------------------------ pestaña Ajustes
@@ -2465,6 +2501,8 @@ class Main(QMainWindow):
             gv.addWidget(c)
         self.cb_trayicon = QComboBox()
         self.cb_trayicon.addItem(T("Monocromo (como los demás íconos de la bandeja)"), "mono")
+        self.cb_trayicon.addItem(T("Monocromo claro (para panel oscuro)"), "mono-light")
+        self.cb_trayicon.addItem(T("Monocromo oscuro (para panel claro)"), "mono-dark")
         self.cb_trayicon.addItem(T("A color"), "color")
         self.cb_trayicon.setCurrentIndex(max(0, self.cb_trayicon.findData(self.settings.value("tray_icon", "mono"))))
         self.cb_trayicon.currentIndexChanged.connect(self._tray_icon_changed)
@@ -2566,8 +2604,12 @@ class Main(QMainWindow):
     def _autostart_changed(self, on):
         if on:
             launcher = shutil.which("padlab") or os.path.expanduser("~/.local/bin/padlab")
-            exec_line = f"{launcher} --tray" if os.path.exists(launcher) else \
-                f"{sys.executable} {os.path.abspath(__file__)} --tray"
+            if APPIMAGE:                       # desde un AppImage: el archivo .AppImage, no su carpeta temporal
+                exec_line = f'"{APPIMAGE}" --tray'
+            elif os.path.exists(launcher):
+                exec_line = f'"{launcher}" --tray'
+            else:
+                exec_line = f'"{sys.executable}" "{os.path.abspath(__file__)}" --tray'
             os.makedirs(os.path.dirname(AUTOSTART_FILE), exist_ok=True)
             with open(AUTOSTART_FILE, "w") as fh:
                 fh.write("[Desktop Entry]\nType=Application\nName=PadLab\n"
@@ -2758,7 +2800,7 @@ class Main(QMainWindow):
         if self.chk_hide.isChecked() and pad.path not in self.hidden:
             self._hide_real(pad)
         if auto:
-            self.notify(T("Mando Xbox virtual activado"), pad.name)
+            self.notify(T("Mando Xbox virtual activado"), pad.label)
         self._after_virtual_change()
 
     def _real_nodes(self, pad):
@@ -3238,6 +3280,16 @@ class Main(QMainWindow):
             lbl = QLabel()
             lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self.info_labels[key] = lbl
+            if key == "Nombre":
+                row = QHBoxLayout()
+                row.addWidget(lbl, 1)
+                self.btn_rename = QPushButton(T("Cambiar nombre…"))
+                self.btn_rename.setToolTip(T("Algunos mandos se anuncian con un nombre genérico (por ejemplo, un GuliKit "
+                                             "KingKong 2 Pro aparece como «GuliKit Controller XW»). Ponle el nombre que quieras."))
+                self.btn_rename.clicked.connect(self._rename_pad)
+                row.addWidget(self.btn_rename)
+                self.info_form.addRow(f"<b>{T(key)}:</b>", row)
+                continue
             self.info_form.addRow(f"<b>{T(key)}:</b>", lbl)
         self.tabs.addTab(w, T("Información"))
 
@@ -3246,7 +3298,8 @@ class Main(QMainWindow):
         conn = {e.BUS_USB: T("USB (cable o dongle)"), e.BUS_BLUETOOTH: "Bluetooth"}.get(pad.bus, f"bus {pad.bus}")
         info = describe_node(pad.path)
         vals = {
-            "Nombre": pad.name,
+            "Nombre": pad.label if pad.label == pad.name else
+                      pad.label + "  " + T("(el mando se anuncia como «{x}»)", x=pad.name),
             "Tipo detectado": T(FAMILIES[pad.auto_family]) + (
                 "" if self.cb_family.currentData() == "auto"
                 else "  " + T("(mostrando estilo {x})", x=T(FAMILIES[self.family()]))),
@@ -3265,6 +3318,30 @@ class Main(QMainWindow):
         }
         for k, v in vals.items():
             self.info_labels[k].setText(v)
+
+    def _rename_pad(self):
+        pad = self.current
+        if not pad:
+            return
+        scope = (T("Se recuerda para este mando (lo reconoce por su dirección Bluetooth o número de serie).")
+                 if pad.uniq else T("Se recuerda para todos los mandos de este modelo ({id}).", id=pad.key_id))
+        text, ok = QInputDialog.getText(self, T("Cambiar nombre"),
+                                        T("Nombre para «{x}»:", x=pad.name) + "\n" + scope + "\n"
+                                        + T("Déjalo vacío para volver al nombre original."),
+                                        text=pad.label if pad.label != pad.name else "")
+        if not ok:
+            return
+        text = " ".join(text.split())[:60]
+        if text and text != pad.name:
+            self.settings.setValue(pad.alias_key, text)
+        else:
+            self.settings.remove(pad.alias_key)
+        for other in self.pads.values():          # mandos con la misma clave (mismo modelo sin serie)
+            if other.alias_key == pad.alias_key:
+                other.label = text if text and text != other.name else other.name
+                other.dirty = True
+        self._rebuild_combo(select=pad.path)
+        self._fill_info_tab()
 
     # -------------------------------------------------------- pestaña Diagnóstico
     def _build_diag_tab(self):
@@ -3361,16 +3438,53 @@ class Main(QMainWindow):
         QTimer.singleShot(800, self._refresh_diag)
 
 
+def panel_is_dark():
+    """¿El panel/bandeja del escritorio es oscuro? Qt no recolorea los íconos de la bandeja y Plasma muestra
+    la imagen tal cual, así que el color del ícono monocromo hay que elegirlo según el panel."""
+    desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
+    if "gnome" in desktop or "unity" in desktop:
+        return True                                   # la barra superior de GNOME es siempre oscura
+    if "kde" in desktop:
+        cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        plasma = ini_value(os.path.join(cfg, "plasmarc"), "Theme", "name").lower()
+        if "dark" in plasma:
+            return True
+        if "light" in plasma:
+            return False
+        bg = ini_value(os.path.join(cfg, "kdeglobals"), "Colors:Window", "BackgroundNormal")
+        try:
+            r, g, b = (int(x) for x in bg.split(",")[:3])
+            return (0.299 * r + 0.587 * g + 0.114 * b) < 128
+        except ValueError:
+            pass
+    pal = _SYSTEM_STYLE.get("palette") or QApplication.palette()
+    return pal.color(QPalette.Window).lightness() < 128
+
+
+def ini_value(path, section, key):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            current = None
+            for line in f:
+                line = line.strip()
+                if line.startswith("[") and line.endswith("]"):
+                    current = line[1:-1]
+                elif current == section and "=" in line:
+                    k, v = line.split("=", 1)
+                    if k.strip() == key:
+                        return v.strip()
+    except OSError:
+        pass
+    return ""
+
+
 def tray_icon(kind="mono"):
-    """Ícono de la bandeja. 'mono' usa el ícono simbólico del tema (KDE/GNOME lo pintan del color del
-    panel); si el tema no lo tiene, dibuja una silueta de mando de un solo color."""
-    if kind != "mono":
+    """Ícono de la bandeja. 'mono' = silueta de un color según el panel (claro sobre panel oscuro y al revés);
+    'mono-light' / 'mono-dark' fuerzan el color; 'color' = ícono de la app."""
+    if kind not in ("mono", "mono-light", "mono-dark"):
         return app_icon()
-    for name in ("input-gaming-symbolic", "applications-games-symbolic"):
-        icon = QIcon.fromTheme(name)
-        if not icon.isNull():
-            return icon
-    color = QApplication.palette().color(QPalette.WindowText)
+    light = kind == "mono-light" or (kind == "mono" and panel_is_dark())
+    color = QColor("#f2f2f2") if light else QColor("#232629")
     icon = QIcon()
     for size in (16, 22, 24, 32, 48, 64):
         pm = QPixmap(size, size)
@@ -3437,6 +3551,9 @@ THEMES = {
 
 def main():
     global LANG
+    if "--version" in sys.argv:
+        print(f"{APP_NAME} {APP_VERSION}")
+        return 0
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)

@@ -1,0 +1,98 @@
+name: "🎮 Reporte de mando · Controller report"
+description: "Tu mando no funciona bien en PadLab, o funciona y quieres sumarlo a la lista de mandos probados · Your controller doesn't work right, or works and you want it on the tested list"
+title: "[Mando] "
+labels: ["mando", "por revisar"]
+assignees: [Mbejutactico]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ¡Gracias! Con estos datos se puede reconocer tu mando o corregir lo que falle. Si el mando funciona en PadLab pero **un juego** no lo reconoce, usa mejor **Juego · Game**.
+        Thanks! With this data your controller can be recognized or fixed. If the controller works in PadLab but **a game** doesn't see it, use **Juego · Game** instead.
+
+        Los comandos funcionan en cualquier terminal (bash, zsh o fish). · The commands work in any terminal (bash, zsh or fish).
+
+  - type: input
+    id: modelo
+    attributes:
+      label: "Mando (marca y modelo) · Controller (brand and model)"
+      placeholder: "8BitDo Ultimate 2C, GuliKit KingKong 2 Pro, DualSense…"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: conexion
+    attributes:
+      label: "Conexión · Connection"
+      options:
+        - "Cable USB · USB cable"
+        - "Bluetooth"
+        - "Receptor/dongle 2.4 GHz · 2.4 GHz dongle"
+    validations:
+      required: true
+
+  - type: input
+    id: modo
+    attributes:
+      label: "Modo del mando, si tiene varios · Controller mode, if it has several"
+      placeholder: "X-input / D-input / Switch / Android…"
+
+  - type: dropdown
+    id: resultado
+    attributes:
+      label: "¿Qué pasa? · What happens?"
+      options:
+        - "Funciona bien (sumarlo a la lista) · Works fine (add it to the list)"
+        - "Algunos botones no coinciden · Some buttons don't match"
+        - "PadLab no lo detecta · PadLab doesn't detect it"
+        - "El mando Xbox virtual no funciona en un juego · The virtual Xbox controller doesn't work in a game"
+        - "Otro · Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: detalle
+    attributes:
+      label: "Detalle · Details"
+      description: |
+        Qué hiciste, qué esperabas y qué pasó. Si los botones no coinciden: qué botón apretaste y cuál se encendió en la pestaña *Prueba* (una captura ayuda mucho).
+        What you did, what you expected and what happened. If buttons don't match: which button you pressed and which one lit up in the *Test* tab (a screenshot helps a lot).
+    validations:
+      required: true
+
+  - type: textarea
+    id: sistema
+    attributes:
+      label: "Sistema y versión de PadLab · System and PadLab version"
+      description: |
+        Pega la salida de · Paste the output of:
+        ```
+        bash -c 'grep ^APP_VERSION ~/.local/share/padlab/padlab.py; grep PRETTY_NAME /etc/os-release; uname -r; echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP'
+        ```
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: dispositivo
+    attributes:
+      label: "Cómo lo ve el sistema · How the system sees it"
+      description: |
+        Con el mando conectado, pega la salida de · With the controller connected, paste the output of:
+        ```
+        bash -c 'awk -v RS= -v ORS="\n\n" "/Handlers=.*js[0-9]/" /proc/bus/input/devices'
+        ```
+      render: text
+    validations:
+      required: true
+
+  - type: textarea
+    id: descriptor
+    attributes:
+      label: "Descriptor HID (opcional, ayuda con mandos por Bluetooth) · HID descriptor (optional, helps with Bluetooth controllers)"
+      description: |
+        Cambia `NOMBRE` por una parte del nombre del mando (por ejemplo `gulikit` o `8bitdo`) · Replace `NOMBRE` with part of the controller name (e.g. `gulikit` or `8bitdo`):
+        ```
+        bash -c 'for h in /sys/class/hidraw/hidraw*; do grep -qi NOMBRE $h/device/uevent 2>/dev/null && { echo "== $h"; od -An -tx1 -v $h/device/report_descriptor; }; done'
+        ```
+      render: text

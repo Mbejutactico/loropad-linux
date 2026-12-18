@@ -1,0 +1,18 @@
+name: "❓ Pregunta · Question"
+description: "Dudas sobre instalación, uso o mandos compatibles · Questions about installing, using, or supported controllers"
+title: "[Pregunta] "
+labels: ["pregunta"]
+assignees: [Mbejutactico]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Las [preguntas frecuentes](https://github.com/Mbejutactico/padlab-linux#preguntas-frecuentes) responden muchas dudas. Si algo **no funciona**, usa **Fallo · Bug**.
+        The [FAQ](https://github.com/Mbejutactico/padlab-linux#preguntas-frecuentes) answers many questions. If something **is broken**, use **Fallo · Bug**.
+  - type: textarea
+    id: pregunta
+    attributes:
+      label: "¿Con qué necesitas ayuda? · What do you need help with?"
+      description: "Cuenta qué quieres hacer y qué no queda claro. · Explain what you want to do and what's unclear."
+    validations:
+      required: true

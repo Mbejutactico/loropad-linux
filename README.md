@@ -1,5 +1,7 @@
 # PadLab
 
+[![CI](https://github.com/Mbejutactico/padlab-linux/actions/workflows/ci.yml/badge.svg)](https://github.com/Mbejutactico/padlab-linux/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/Mbejutactico/padlab-linux)](https://github.com/Mbejutactico/padlab-linux/releases/latest)
+
 **[Español](#español) · [English](#english)**
 
 Probar, calibrar y diagnosticar mandos de juego en Linux: **genéricos, PlayStation, Xbox, Nintendo** y cualquier mando que reconozca el kernel.
@@ -23,6 +25,19 @@ PadLab's **virtual Xbox controller** works in games running on **Proton or Wine*
 
 > Activa el mando virtual **antes** de abrir el juego: muchos juegos solo buscan mandos al iniciar.
 > Turn the virtual controller on **before** launching the game: many games only look for controllers at startup.
+
+### 🎮 Mandos probados · Tested controllers
+
+Probados con el **mando real** por usuarios de PadLab · Tested with the **real controller** by PadLab users:
+
+| Mando · Controller | Conexión · Connection | Sistema · System | Versión · Version | Resultado · Result |
+|---|---|---|---|---|
+| 8BitDo Ultimate 2C Wired | Cable (xpad) | CachyOS · KDE Plasma | 0.2.5 | ✅ Prueba, mando Xbox virtual (Sekiro, juegos de Steam y fuera de Steam), opción sin contraseña · Test, virtual Xbox controller, password-free mode |
+| GuliKit Controller XW (KingKong 2 Pro) | Bluetooth | Arch Linux · KDE Plasma (Wayland) | 0.2.4 | ✅ Orden de botones por Bluetooth, mando Xbox virtual (Elden Ring), idioma, desinstalación · Bluetooth button order, virtual Xbox controller, language switch, uninstall |
+
+Probados **solo con mandos simulados** (los códigos que usa el kernel), sin el aparato real todavía · Tested **only with simulated controllers** (the codes the kernel uses), not yet with the real device: DualSense (PlayStation 5), Nintendo Switch Pro Controller, mandos genéricos tipo DragonRise · generic DragonRise-style pads, mandos con paletas traseras · controllers with back paddles.
+
+**¿Tu mando no funciona bien, o funciona y no está en la lista?** Abre un [reporte de mando](https://github.com/Mbejutactico/padlab-linux/issues/new?template=02-mando.yml): el formulario te dice qué datos copiar. · **Your controller doesn't work right, or works and isn't listed?** Open a [controller report](https://github.com/Mbejutactico/padlab-linux/issues/new?template=02-mando.yml): the form tells you what to copy.
 
 <details>
 <summary><b>Más capturas / More screenshots</b></summary>
@@ -97,6 +112,8 @@ PadLab's **virtual Xbox controller** works in games running on **Proton or Wine*
 
 ### Instalación
 
+**Opción 1: instalación normal** (recomendada; agrega PadLab al menú de aplicaciones)
+
 ```bash
 git clone https://github.com/Mbejutactico/padlab-linux.git
 cd padlab-linux
@@ -106,6 +123,26 @@ bash install.sh
 Busca **PadLab** en el menú de aplicaciones o ejecuta `padlab`.
 
 > Si tu terminal usa **fish**, ejecuta igual `bash install.sh`.
+
+**Opción 2: AppImage portable** (un solo archivo, no instala nada ni necesita Python)
+
+Descarga `PadLab-…-x86_64.AppImage` de la página de [Releases](https://github.com/Mbejutactico/padlab-linux/releases/latest), márcalo como ejecutable y ábrelo:
+
+```bash
+chmod +x PadLab-*-x86_64.AppImage
+./PadLab-*-x86_64.AppImage
+```
+
+> Si no abre y dice algo de **FUSE**, instala `fuse2` (Arch/CachyOS: `sudo pacman -S fuse2`; Ubuntu/Debian: `sudo apt install libfuse2`) o ábrelo con `APPIMAGE_EXTRACT_AND_RUN=1 ./PadLab-*-x86_64.AppImage`.
+
+### Verificar una descarga
+
+Cada release lo arma **GitHub Actions** a partir del código de `master` —nunca se sube un archivo compilado en una PC personal— y publica el **SHA-256** de cada archivo y una **atestación firmada** que indica de qué commit salió. Para comprobarlo:
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing                                    # el archivo no se dañó ni se cambió
+gh attestation verify PadLab-*-x86_64.AppImage --repo Mbejutactico/padlab-linux   # lo armó este repositorio
+```
 
 ### Preguntas frecuentes
 
@@ -126,6 +163,12 @@ Busca **PadLab** en el menú de aplicaciones o ejecuta `padlab`.
 **¿Por qué pide mi contraseña?** La primera vez, para permitir crear mandos virtuales (`/dev/uinput`), y al activar el modo, para ocultar el mando real a los juegos. PadLab nunca se ejecuta como administrador: solo esos comandos puntuales.
 
 **¿Puede dejar de pedirla cada vez?** Sí: *Ajustes → Contraseña → Ocultar y volver a mostrar el mando sin pedir la contraseña*. Instala un ayudante (`/usr/local/libexec/padlab-helper`) que **solo** puede ocultar o volver a mostrar **mandos de juego** —comprueba que el dispositivo sea un mando y nunca toca teclados, ratones ni otros archivos— y una regla de polkit que deja usarlo sin contraseña a quien está frente a la PC. Pide la contraseña una vez; al desmarcar la opción (o con `uninstall.sh`) se quita.
+
+**`uninstall.sh` me pidió la contraseña aunque activé el modo sin contraseña.** El modo sin contraseña vale solo para quien está sentado frente a la PC, en su sesión. Si `uninstall.sh` se ejecuta desde otro lugar (por SSH, un agente de IA, un script sin sesión), polkit pide la contraseña una vez. Es lo esperado.
+
+**Mi mando aparece con otro nombre (por ejemplo, un KingKong 2 Pro sale como «GuliKit Controller XW»).** Algunos mandos se anuncian con un nombre genérico, y el sistema no tiene otro dato del modelo. En *Información → Cambiar nombre…* puedes ponerle el que quieras. Si el mando informa su dirección Bluetooth o su número de serie, el nombre se guarda para ese mando; si no, para todos los de ese modelo.
+
+**El ícono junto al reloj casi no se ve.** PadLab elige el color según el panel: claro si el panel es oscuro y oscuro si es claro. Si no acierta, elige *Monocromo claro* u *Monocromo oscuro* en *Ajustes → Ícono junto al reloj*.
 
 **¿La calibración afecta a Steam?** No: Steam Input usa su propia configuración de mandos.
 
@@ -168,8 +211,24 @@ bash install.sh      # bash uninstall.sh to remove
 
 Requires Python 3, PySide6, python-evdev (installed automatically) and polkit for permanent changes.
 
+**Portable AppImage:** download `PadLab-…-x86_64.AppImage` from [Releases](https://github.com/Mbejutactico/padlab-linux/releases/latest), `chmod +x` it and run it — no Python or install needed (if it complains about FUSE, install `fuse2`/`libfuse2` or run it with `APPIMAGE_EXTRACT_AND_RUN=1`).
+
+**Verified builds:** every release is built by GitHub Actions from `master` (never on a personal PC) and ships SHA-256 hashes plus a signed build-provenance attestation:
+
+```bash
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify PadLab-*-x86_64.AppImage --repo Mbejutactico/padlab-linux
+```
+
 ---
+
+## Más información / More
+
+- [Ejecutar desde el código, pruebas y AppImage](docs/BUILDING.md)
+- [Compatibilidad de mandos](docs/COMPATIBILITY.md)
+- [Rendimiento medido](docs/VALIDATION.md)
+- [Cómo se publica una versión](docs/RELEASING.md)
 
 ## Licencia / License
 
-[MIT](LICENSE)
+[MIT](LICENSE). El AppImage incluye componentes de terceros (Qt/PySide6 bajo LGPL-3.0, python-evdev, CPython): ver [avisos de terceros](docs/THIRD-PARTY-NOTICES.md).

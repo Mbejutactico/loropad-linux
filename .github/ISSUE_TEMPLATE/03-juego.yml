@@ -1,0 +1,85 @@
+name: "🕹️ Un juego no reconoce el mando · A game doesn't see the controller"
+description: "PadLab ve tu mando, pero un juego no lo reconoce o lo ve mal · PadLab sees your controller, but a game doesn't (or sees it wrong)"
+title: "[Juego] "
+labels: ["juego", "por revisar"]
+assignees: [Mbejutactico]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Antes de abrirlo, prueba esto (resuelve la mayoría de los casos) · Before opening it, try this (it solves most cases):
+        1. Activa el **mando Xbox virtual** en PadLab **antes** de abrir el juego. · Turn the **virtual Xbox controller** on in PadLab **before** launching the game.
+        2. En Steam: *Propiedades del juego → Controlador →* prueba **Activar Steam Input** y **Desactivar Steam Input**. · In Steam: *Game properties → Controller →* try **Enable Steam Input** and **Disable Steam Input**.
+        3. Cierra el juego por completo y vuelve a abrirlo: muchos juegos solo buscan mandos al iniciar. · Fully close and reopen the game: many games only look for controllers at startup.
+
+  - type: input
+    id: juego
+    attributes:
+      label: "Juego (y versión si la sabes) · Game (and version if known)"
+      placeholder: "Elden Ring, Hollow Knight: Silksong…"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: donde
+    attributes:
+      label: "¿Desde dónde lo abres? · Where do you launch it from?"
+      options:
+        - "Steam (juego nativo de Linux · native Linux game)"
+        - "Steam con Proton · Steam with Proton"
+        - "Steam, agregado como juego no de Steam · Steam, added as a non-Steam game"
+        - "Lutris"
+        - "Heroic"
+        - "Bottles"
+        - "Faugus / umu-launcher"
+        - "Otro launcher con Wine o Proton · Other Wine/Proton launcher"
+        - "Emulador · Emulator"
+        - "Otro · Other"
+    validations:
+      required: true
+
+  - type: input
+    id: proton
+    attributes:
+      label: "Versión de Proton o Wine (si usa) · Proton or Wine version (if any)"
+      placeholder: "Proton 10, GE-Proton10-x, Wine 11…"
+
+  - type: input
+    id: mando
+    attributes:
+      label: "Mando y conexión · Controller and connection"
+      placeholder: "8BitDo Ultimate 2C por cable · GuliKit XW por Bluetooth…"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: probado
+    attributes:
+      label: "Qué probaste · What you tried"
+      options:
+        - label: "Activé el mando Xbox virtual antes de abrir el juego · I turned the virtual Xbox controller on before launching the game"
+        - label: "Probé con Steam Input activado y desactivado (si es de Steam) · I tried with Steam Input on and off (if it's a Steam game)"
+        - label: "Sin PadLab, el juego reconoce el mando · Without PadLab, the game sees the controller"
+        - label: "Con el mando virtual, otros juegos sí lo reconocen · With the virtual controller, other games do see it"
+
+  - type: dropdown
+    id: resultado
+    attributes:
+      label: "¿Qué pasa en el juego? · What happens in the game?"
+      options:
+        - "No reacciona al mando · Doesn't react to the controller"
+        - "Reacciona, pero los botones están cambiados · Reacts, but buttons are swapped"
+        - "Muestra los botones del teclado · Shows keyboard prompts"
+        - "Ve dos mandos / controla dos jugadores · Sees two controllers / two players"
+        - "Deja de responder después de un rato · Stops responding after a while"
+        - "Otro · Other"
+    validations:
+      required: true
+
+  - type: textarea
+    id: detalle
+    attributes:
+      label: "Detalle y capturas · Details and screenshots"
+      description: "Qué hiciste y qué pasó. Una captura del juego y de la pestaña Xbox virtual de PadLab ayudan mucho. · What you did and what happened. A screenshot of the game and of PadLab's virtual Xbox tab helps a lot."
+    validations:
+      required: true

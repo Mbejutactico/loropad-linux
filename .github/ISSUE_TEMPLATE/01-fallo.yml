@@ -1,0 +1,85 @@
+name: "🐞 Fallo · Bug"
+description: "Algo de PadLab no funciona: se cierra, se cuelga, un botón no hace nada, un error… · Something in PadLab is broken: crash, freeze, a button does nothing, an error…"
+title: "[Fallo] "
+labels: ["fallo", "por revisar"]
+assignees: [Mbejutactico]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Revisa los [issues abiertos](https://github.com/Mbejutactico/padlab-linux/issues) por si ya está reportado. · Check the [open issues](https://github.com/Mbejutactico/padlab-linux/issues) in case it's already reported.
+
+        Si el problema es que **un juego** no reconoce el mando, usa **Juego · Game**. Si los **botones de tu mando** no coinciden, usa **Mando · Controller**.
+        If **a game** doesn't see the controller, use **Juego · Game**. If **your controller's buttons** don't match, use **Mando · Controller**.
+
+  - type: textarea
+    id: sistema
+    attributes:
+      label: "Versión de PadLab y sistema · PadLab version and system"
+      description: |
+        Pega la salida de · Paste the output of:
+        ```
+        bash -c 'padlab --version 2>/dev/null || grep ^APP_VERSION ~/.local/share/padlab/padlab.py; grep PRETTY_NAME /etc/os-release; uname -r; echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP'
+        ```
+      render: text
+    validations:
+      required: true
+
+  - type: dropdown
+    id: forma
+    attributes:
+      label: "¿Cómo lo instalaste? · How did you install it?"
+      options:
+        - "install.sh"
+        - "AppImage"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: parte
+    attributes:
+      label: "¿En qué parte? · Where?"
+      multiple: true
+      options:
+        - "Prueba · Test"
+        - "Mando Xbox virtual · Virtual Xbox controller"
+        - "Calibración · Calibration"
+        - "Información / Diagnóstico · Info / Diagnostics"
+        - "Bandeja / segundo plano · Tray / background"
+        - "Contraseña / permisos · Password / permissions"
+        - "Idioma / tema · Language / theme"
+        - "Instalación / desinstalación · Install / uninstall"
+        - "Otro / no sé · Other / not sure"
+    validations:
+      required: true
+
+  - type: textarea
+    id: que
+    attributes:
+      label: "¿Qué pasó y qué esperabas? · What happened and what did you expect?"
+      description: "Incluye cualquier mensaje de error. · Include any error message."
+    validations:
+      required: true
+
+  - type: textarea
+    id: pasos
+    attributes:
+      label: "Pasos para que vuelva a pasar · Steps to reproduce"
+      placeholder: |
+        1. Abrir PadLab · Open PadLab
+        2. …
+    validations:
+      required: true
+
+  - type: input
+    id: antes
+    attributes:
+      label: "¿Funcionaba en una versión anterior? ¿Cuál? · Did it work in an earlier version? Which one?"
+
+  - type: textarea
+    id: registro
+    attributes:
+      label: "Registro o capturas · Log or screenshots"
+      description: |
+        Abre PadLab desde una terminal con `padlab` (o `./PadLab-x86_64.AppImage`), repite el problema y pega lo que aparezca. Las capturas ayudan mucho.
+        Start PadLab from a terminal with `padlab` (or `./PadLab-x86_64.AppImage`), repeat the problem and paste what shows up. Screenshots help a lot.
