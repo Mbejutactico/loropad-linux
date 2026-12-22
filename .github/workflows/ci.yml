@@ -95,7 +95,7 @@ jobs:
           mkdir -p /tmp/pkg
           git archive --format=tar.gz --prefix="loropad-linux-$version/" -o "/tmp/pkg/loropad-linux-$version.tar.gz" HEAD
           sum="$(sha256sum "/tmp/pkg/loropad-linux-$version.tar.gz" | cut -d' ' -f1)"
-          sed -e "s/@VERSION@/$version/" -e "s/@SHA256@/$sum/" packaging/aur/PKGBUILD.in > /tmp/pkg/PKGBUILD
+          scripts/render-pkgbuild.sh "$version" "$sum" /tmp/pkg/PKGBUILD      # lo mismo que hace el Release
           # el código de este commit en vez del de GitHub (que se publica recién con el release)
           sed -i "s|^source=.*|source=(\"loropad-linux-$version.tar.gz\")|" /tmp/pkg/PKGBUILD
           chown -R armador: /tmp/pkg
