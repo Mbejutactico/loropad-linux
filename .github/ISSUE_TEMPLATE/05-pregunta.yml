@@ -7,8 +7,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        Las [preguntas frecuentes](https://github.com/Mbejutactico/padlab-linux#preguntas-frecuentes) responden muchas dudas. Si algo **no funciona**, usa **Fallo · Bug**.
-        The [FAQ](https://github.com/Mbejutactico/padlab-linux#preguntas-frecuentes) answers many questions. If something **is broken**, use **Fallo · Bug**.
+        Las [preguntas frecuentes](https://github.com/Mbejutactico/loropad-linux#preguntas-frecuentes) responden muchas dudas. Si algo **no funciona**, usa **Fallo · Bug**.
+        The [FAQ](https://github.com/Mbejutactico/loropad-linux#preguntas-frecuentes) answers many questions. If something **is broken**, use **Fallo · Bug**.
   - type: textarea
     id: pregunta
     attributes:

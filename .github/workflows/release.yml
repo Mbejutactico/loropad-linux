@@ -43,9 +43,9 @@ jobs:
             echo "::error::La etiqueta $TAG apunta a un commit que no está en master. Solo se publica desde master."
             exit 1
           fi
-          version="$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' padlab.py)"
+          version="$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' loropad.py)"
           if [[ "v$version" != "$TAG" ]]; then
-            echo "::error::La etiqueta es $TAG pero padlab.py dice APP_VERSION = \"$version\". Tienen que coincidir."
+            echo "::error::La etiqueta es $TAG pero loropad.py dice APP_VERSION = \"$version\". Tienen que coincidir."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -76,15 +76,25 @@ jobs:
       - name: Armar el paquete de código
         env:
           VERSION: ${{ steps.check.outputs.version }}
-        run: git archive --format=tar.gz --prefix="padlab-linux-$VERSION/" -o "dist/padlab-linux-$VERSION.tar.gz" "$GITHUB_SHA"
+        run: git archive --format=tar.gz --prefix="loropad-linux-$VERSION/" -o "dist/loropad-linux-$VERSION.tar.gz" "$GITHUB_SHA"
+
+      - name: PKGBUILD para AUR (con el SHA-256 del paquete de código)
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          sum="$(sha256sum "dist/loropad-linux-$VERSION.tar.gz" | cut -d' ' -f1)"
+          sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$sum/" packaging/aur/PKGBUILD.in > dist/PKGBUILD
+          grep -q '@' dist/PKGBUILD && { echo "::error::Quedó un @…@ sin completar en el PKGBUILD"; exit 1; }
+          cat dist/PKGBUILD
 
       - name: Probar el AppImage
         env:
           VERSION: ${{ steps.check.outputs.version }}
           APPIMAGE_EXTRACT_AND_RUN: "1"
         run: |
-          file "dist/PadLab-$VERSION-x86_64.AppImage"
-          tests/smoke.sh "dist/PadLab-$VERSION-x86_64.AppImage"
+          file "dist/LoroPad-$VERSION-x86_64.AppImage"
+          tests/smoke.sh "dist/LoroPad-$VERSION-x86_64.AppImage"
 
       - name: Hashes SHA-256
         working-directory: dist
@@ -138,7 +148,7 @@ jobs:
           if [[ -f "docs/releases/v$VERSION.md" ]]; then
             cat "docs/releases/v$VERSION.md" > "$notes"
           else
-            echo "PadLab $VERSION" > "$notes"
+            echo "LoroPad $VERSION" > "$notes"
           fi
           {
             echo
@@ -148,8 +158,9 @@ jobs:
             echo
             echo "| Archivo | Para qué |"
             echo "|---|---|"
-            echo "| \`PadLab-$VERSION-x86_64.AppImage\` | Portable: se descarga, se marca como ejecutable y se abre. No instala nada. |"
-            echo "| \`padlab-linux-$VERSION.tar.gz\` | Código para instalar con \`./install.sh\` (o usa \`git clone\`). |"
+            echo "| \`LoroPad-$VERSION-x86_64.AppImage\` | Portable: se descarga, se marca como ejecutable y se abre. No instala nada. |"
+            echo "| \`loropad-linux-$VERSION.tar.gz\` | Código para instalar con \`./install.sh\` (o usa \`git clone\`). |"
+            echo "| \`PKGBUILD\` | Para AUR (Arch, CachyOS, Manjaro): \`makepkg -si\` en una carpeta con este archivo. |"
             echo "| \`SHA256SUMS\` | Hashes para comprobar las descargas. |"
             echo
             echo "## Verificar / Verify"
@@ -158,7 +169,7 @@ jobs:
             echo
             echo '```bash'
             echo "sha256sum -c SHA256SUMS --ignore-missing"
-            echo "gh attestation verify PadLab-$VERSION-x86_64.AppImage --repo $REPO"
+            echo "gh attestation verify LoroPad-$VERSION-x86_64.AppImage --repo $REPO"
             echo '```'
             echo
             echo '```'
@@ -174,4 +185,4 @@ jobs:
           VERSION: ${{ needs.armar.outputs.version }}
         run: |
           gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
-             --title "PadLab $VERSION" --notes-file /tmp/notes.md
+             --title "LoroPad $VERSION" --notes-file /tmp/notes.md

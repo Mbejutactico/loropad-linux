@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
-"""Ayudante de PadLab: oculta y vuelve a mostrar MANDOS DE JUEGO a los demás programas.
+"""Ayudante de LoroPad: oculta y vuelve a mostrar MANDOS DE JUEGO a los demás programas.
 
-Se ejecuta como administrador mediante pkexec. Con la regla de polkit opcional de PadLab, quien está
+Se ejecuta como administrador mediante pkexec. Con la regla de polkit opcional de LoroPad, quien está
 sentado frente a la PC (sesión activa) puede usarlo sin escribir la contraseña. Por eso hace lo mínimo
 y verifica todo:
   - solo nodos /dev/input/eventN, /dev/input/jsN y /dev/hidrawN que sean dispositivos de caracteres
@@ -11,8 +11,8 @@ y verifica todo:
   - no acepta rutas de /sys: las calcula a partir del nodo.
 
 Uso:
-  padlab-helper hide   /dev/input/event5 /dev/input/js1 ...
-  padlab-helper restore /dev/input/event5:660 /dev/input/js1:664 ...
+  loropad-helper hide   /dev/input/event5 /dev/input/js1 ...
+  loropad-helper restore /dev/input/event5:660 /dev/input/js1:664 ...
 """
 import os
 import re
@@ -26,7 +26,7 @@ UDEVADM = "/usr/bin/udevadm" if os.path.exists("/usr/bin/udevadm") else "/bin/ud
 
 
 def fail(msg):
-    print(f"padlab-helper: {msg}", file=sys.stderr)
+    print(f"loropad-helper: {msg}", file=sys.stderr)
     sys.exit(2)
 
 
@@ -78,7 +78,7 @@ def checked_node(node):
 
 def main(argv):
     if len(argv) < 3 or argv[1] not in ("hide", "restore") or len(argv) > 40:
-        fail("uso: padlab-helper hide NODO... | padlab-helper restore NODO:MODO...")
+        fail("uso: loropad-helper hide NODO... | loropad-helper restore NODO:MODO...")
     action, items = argv[1], argv[2:]
     plan = []                                        # validar TODO antes de tocar nada
     for item in items:

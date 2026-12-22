@@ -1,23 +1,23 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
-<!-- Regla OPCIONAL de PadLab: deja usar SOLO el ayudante /usr/local/libexec/padlab-helper sin contraseña
+<!-- Regla OPCIONAL de LoroPad: deja usar SOLO el ayudante /usr/local/libexec/loropad-helper sin contraseña
      a quien está sentado frente a la PC (sesión activa). El ayudante solo oculta o vuelve a mostrar
-     mandos de juego. Se quita desde PadLab (Ajustes) o con uninstall.sh. -->
+     mandos de juego. Se quita desde LoroPad (Ajustes) o con uninstall.sh. -->
 <policyconfig>
-  <vendor>PadLab</vendor>
-  <vendor_url>https://github.com/Mbejutactico/padlab-linux</vendor_url>
-  <action id="io.github.mbejutactico.padlab.manage-controllers">
+  <vendor>LoroPad</vendor>
+  <vendor_url>https://github.com/Mbejutactico/loropad-linux</vendor_url>
+  <action id="io.github.mbejutactico.loropad.manage-controllers">
     <description>Hide or show game controllers to other programs</description>
     <description xml:lang="es">Ocultar o volver a mostrar mandos de juego a otros programas</description>
-    <message>PadLab wants to hide or show a game controller</message>
-    <message xml:lang="es">PadLab quiere ocultar o volver a mostrar un mando de juego</message>
+    <message>LoroPad wants to hide or show a game controller</message>
+    <message xml:lang="es">LoroPad quiere ocultar o volver a mostrar un mando de juego</message>
     <icon_name>input-gaming</icon_name>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>
       <allow_active>yes</allow_active>
     </defaults>
-    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/padlab-helper</annotate>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/local/libexec/loropad-helper</annotate>
   </action>
 </policyconfig>

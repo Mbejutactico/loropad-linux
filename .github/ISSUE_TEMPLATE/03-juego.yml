@@ -1,5 +1,5 @@
 name: "🕹️ Un juego no reconoce el mando · A game doesn't see the controller"
-description: "PadLab ve tu mando, pero un juego no lo reconoce o lo ve mal · PadLab sees your controller, but a game doesn't (or sees it wrong)"
+description: "LoroPad ve tu mando, pero un juego no lo reconoce o lo ve mal · LoroPad sees your controller, but a game doesn't (or sees it wrong)"
 title: "[Juego] "
 labels: ["juego", "por revisar"]
 assignees: [Mbejutactico]
@@ -8,7 +8,7 @@ body:
     attributes:
       value: |
         Antes de abrirlo, prueba esto (resuelve la mayoría de los casos) · Before opening it, try this (it solves most cases):
-        1. Activa el **mando Xbox virtual** en PadLab **antes** de abrir el juego. · Turn the **virtual Xbox controller** on in PadLab **before** launching the game.
+        1. Activa el **mando Xbox virtual** en LoroPad **antes** de abrir el juego. · Turn the **virtual Xbox controller** on in LoroPad **before** launching the game.
         2. En Steam: *Propiedades del juego → Controlador →* prueba **Activar Steam Input** y **Desactivar Steam Input**. · In Steam: *Game properties → Controller →* try **Enable Steam Input** and **Disable Steam Input**.
         3. Cierra el juego por completo y vuelve a abrirlo: muchos juegos solo buscan mandos al iniciar. · Fully close and reopen the game: many games only look for controllers at startup.
 
@@ -59,7 +59,7 @@ body:
       options:
         - label: "Activé el mando Xbox virtual antes de abrir el juego · I turned the virtual Xbox controller on before launching the game"
         - label: "Probé con Steam Input activado y desactivado (si es de Steam) · I tried with Steam Input on and off (if it's a Steam game)"
-        - label: "Sin PadLab, el juego reconoce el mando · Without PadLab, the game sees the controller"
+        - label: "Sin LoroPad, el juego reconoce el mando · Without LoroPad, the game sees the controller"
         - label: "Con el mando virtual, otros juegos sí lo reconocen · With the virtual controller, other games do see it"
 
   - type: dropdown
@@ -80,6 +80,6 @@ body:
     id: detalle
     attributes:
       label: "Detalle y capturas · Details and screenshots"
-      description: "Qué hiciste y qué pasó. Una captura del juego y de la pestaña Xbox virtual de PadLab ayudan mucho. · What you did and what happened. A screenshot of the game and of PadLab's virtual Xbox tab helps a lot."
+      description: "Qué hiciste y qué pasó. Una captura del juego y de la pestaña Xbox virtual de LoroPad ayudan mucho. · What you did and what happened. A screenshot of the game and of LoroPad's virtual Xbox tab helps a lot."
     validations:
       required: true

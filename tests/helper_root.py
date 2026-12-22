@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Pruebas de seguridad del ayudante (padlab-helper). Necesita root: crea dispositivos de prueba con mknod.
+"""Pruebas de seguridad del ayudante (loropad-helper). Necesita root: crea dispositivos de prueba con mknod.
 Uso: sudo python3 tests/helper_root.py"""
 import os, sys, stat, subprocess, shutil, types
-HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "padlab-helper")
+HELPER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "loropad-helper")
 if os.geteuid() != 0:
     sys.exit("Estas pruebas necesitan root (crean dispositivos de prueba): sudo python3 tests/helper_root.py")
-H = types.ModuleType("helper"); H.__file__ = "padlab-helper"
-exec(compile(open(HELPER).read(), "padlab-helper", "exec"), H.__dict__)
+H = types.ModuleType("helper"); H.__file__ = "loropad-helper"
+exec(compile(open(HELPER).read(), "loropad-helper", "exec"), H.__dict__)
 os.makedirs("/dev/input", exist_ok=True)
 R = []
 def check(name, ok, extra=""):
@@ -34,7 +34,7 @@ H.subprocess.run = lambda cmd, **k: triggered.append(cmd) if "trigger" in cmd el
 mode = lambda n: oct(stat.S_IMODE(os.lstat(n).st_mode))
 def run(*args):
     try:
-        return H.main(["padlab-helper", *args])
+        return H.main(["loropad-helper", *args])
     except SystemExit as ex:
         return ex.code
 # --- ocultar mando (evento, joystick, hidraw)

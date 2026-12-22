@@ -1,5 +1,5 @@
 name: "🎮 Reporte de mando · Controller report"
-description: "Tu mando no funciona bien en PadLab, o funciona y quieres sumarlo a la lista de mandos probados · Your controller doesn't work right, or works and you want it on the tested list"
+description: "Tu mando no funciona bien en LoroPad, o funciona y quieres sumarlo a la lista de mandos probados · Your controller doesn't work right, or works and you want it on the tested list"
 title: "[Mando] "
 labels: ["mando", "por revisar"]
 assignees: [Mbejutactico]
@@ -7,8 +7,8 @@ body:
   - type: markdown
     attributes:
       value: |
-        ¡Gracias! Con estos datos se puede reconocer tu mando o corregir lo que falle. Si el mando funciona en PadLab pero **un juego** no lo reconoce, usa mejor **Juego · Game**.
-        Thanks! With this data your controller can be recognized or fixed. If the controller works in PadLab but **a game** doesn't see it, use **Juego · Game** instead.
+        ¡Gracias! Con estos datos se puede reconocer tu mando o corregir lo que falle. Si el mando funciona en LoroPad pero **un juego** no lo reconoce, usa mejor **Juego · Game**.
+        Thanks! With this data your controller can be recognized or fixed. If the controller works in LoroPad but **a game** doesn't see it, use **Juego · Game** instead.
 
         Los comandos funcionan en cualquier terminal (bash, zsh o fish). · The commands work in any terminal (bash, zsh or fish).
 
@@ -44,7 +44,7 @@ body:
       options:
         - "Funciona bien (sumarlo a la lista) · Works fine (add it to the list)"
         - "Algunos botones no coinciden · Some buttons don't match"
-        - "PadLab no lo detecta · PadLab doesn't detect it"
+        - "LoroPad no lo detecta · LoroPad doesn't detect it"
         - "El mando Xbox virtual no funciona en un juego · The virtual Xbox controller doesn't work in a game"
         - "Otro · Other"
     validations:
@@ -63,11 +63,11 @@ body:
   - type: textarea
     id: sistema
     attributes:
-      label: "Sistema y versión de PadLab · System and PadLab version"
+      label: "Sistema y versión de LoroPad · System and LoroPad version"
       description: |
         Pega la salida de · Paste the output of:
         ```
-        bash -c 'grep ^APP_VERSION ~/.local/share/padlab/padlab.py; grep PRETTY_NAME /etc/os-release; uname -r; echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP'
+        bash -c 'grep ^APP_VERSION ~/.local/share/loropad/loropad.py; grep PRETTY_NAME /etc/os-release; uname -r; echo $XDG_SESSION_TYPE $XDG_CURRENT_DESKTOP'
         ```
       render: text
     validations:
