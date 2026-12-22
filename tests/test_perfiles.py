@@ -1,0 +1,1090 @@
+"""Pruebas de los perfiles por juego, la batería junto al reloj y el aviso de Steam Input.
+Usan un /proc, un /sys y mandos de mentira: no hace falta pantalla, Steam ni un mando conectado.
+Uso: python -m pytest tests/"""
+import json
+import time
+import os
+import sys
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import loropad                                             # noqa: E402
+import evdev                                               # noqa: E402
+from evdev import ecodes as e                             # noqa: E402
+
+REAL_RUNNING = loropad.running_processes
+
+
+# ---------------------------------------------------------------- batería (sysfs de mentira)
+def _supply(base, cap=None, status=None, level=None, name="battery"):
+    ps = base / "power_supply" / name
+    ps.mkdir(parents=True)
+    for fname, val in (("capacity", cap), ("status", status), ("capacity_level", level)):
+        if val is not None:
+            (ps / fname).write_text(f"{val}\n")
+    return ps
+
+
+def _event(sys_root, ev, parent):
+    """/sys/class/input/<ev>/device -> enlace a una carpeta de dispositivo, como en el kernel."""
+    cls = sys_root / "class" / "input" / ev
+    cls.mkdir(parents=True)
+    os.symlink(parent, cls / "device")
+
+
+@pytest.fixture
+def sysfs(tmp_path):
+    root = tmp_path / "sys"
+    hid = root / "devices" / "usb1" / "1-1" / "0003:2DC8:3106.0001"
+    inp = hid / "input" / "input7"
+    inp.mkdir(parents=True)
+    _event(root, "event7", inp)
+    return root, hid, inp
+
+
+def test_bateria_con_porcentaje(sysfs):
+    root, hid, _inp = sysfs
+    _supply(hid, cap=85, status="Charging")
+    info = loropad.battery_level("event7", sys_root=str(root))
+    assert info == {"percent": 85, "approx": False, "status": "Charging"}
+    assert loropad.battery_text(info) == "85 % (cargando)"
+    assert not loropad.battery_is_low(info)
+
+
+def test_bateria_solo_nivel_aproximado(sysfs):
+    root, hid, _inp = sysfs
+    _supply(hid, level="Low", status="Discharging")
+    info = loropad.battery_level("event7", sys_root=str(root))
+    assert info["approx"] and info["percent"] == 15
+    assert loropad.battery_text(info) == "≈ 15 % (descargando)"
+    assert loropad.battery_is_low(info)
+
+
+def test_bateria_baja_pero_cargando_no_avisa(sysfs):
+    root, hid, _inp = sysfs
+    _supply(hid, cap=5, status="Charging")
+    assert not loropad.battery_is_low(loropad.battery_level("event7", sys_root=str(root)))
+
+
+def test_mando_sin_bateria(sysfs):
+    root, _hid, _inp = sysfs
+    assert loropad.battery_level("event7", sys_root=str(root)) is None
+    assert loropad.battery_text(None) == "No informada por el mando"
+    assert not loropad.battery_is_low(None)
+
+
+def test_bateria_en_el_propio_dispositivo_de_entrada(sysfs):
+    root, _hid, inp = sysfs
+    _supply(inp, cap=40, status="Discharging")
+    assert loropad.battery_level("event7", sys_root=str(root))["percent"] == 40
+
+
+def test_bateria_texto_igual_que_antes(sysfs, monkeypatch):
+    """La pestaña Información sigue mostrando lo mismo que en la 0.2.6."""
+    root, hid, _inp = sysfs
+    _supply(hid, cap="", status="Full")
+    real = loropad.battery_level
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: real(ev, sys_root=str(root)))
+    assert loropad.battery_info("event7") == "? % (llena)"
+
+
+def test_bateria_valor_raro_no_rompe(sysfs):
+    root, hid, _inp = sysfs
+    _supply(hid, cap=250, status="Unknown")
+    info = loropad.battery_level("event7", sys_root=str(root))
+    assert info["percent"] == 100 and loropad.battery_text(info) == "100 % (unknown)"
+
+
+# ---------------------------------------------------------------- juegos abiertos (/proc de mentira)
+def _proc(root, pid, comm, args, fds=None):
+    d = root / str(pid)
+    d.mkdir(parents=True)
+    (d / "comm").write_text(comm + "\n")
+    (d / "cmdline").write_bytes(b"\0".join(a.encode() for a in args) + b"\0")
+    if fds is not None:
+        (d / "fd").mkdir()
+        for i, target in enumerate(fds):
+            os.symlink(target, d / "fd" / str(i))
+
+
+@pytest.fixture
+def proc(tmp_path):
+    root = tmp_path / "proc"
+    root.mkdir()
+    (root / "self").mkdir()                 # lo que no es un número se ignora
+    _proc(root, 10, "plasmashell", ["/usr/bin/plasmashell"])
+    _proc(root, 20, "reaper", ["/home/yo/.steam/ubuntu12_32/reaper", "SteamLaunch", "AppId=1245620", "--",
+                               "/home/yo/.steam/steamapps/common/Proton/proton", "waitforexitandrun", "x.exe"])
+    _proc(root, 21, "eldenring.exe", ["Z:\\home\\yo\\Games\\ELDEN RING\\Game\\eldenring.exe"])
+    _proc(root, 22, "wineserver", ["/usr/bin/wineserver"])
+    _proc(root, 23, "services.exe", ["C:\\windows\\system32\\services.exe"])
+    _proc(root, 30, "kthreadd", [])           # hilo del kernel: sin línea de comandos
+    return root
+
+
+def test_lee_los_programas(proc):
+    procs = loropad.running_processes(str(proc))
+    assert {p[0] for p in procs} == {10, 20, 21, 22, 23}
+
+
+def test_claves_de_juego(proc):
+    keys = loropad.game_keys(loropad.running_processes(str(proc)))
+    assert "steam:1245620" in keys and "exe:eldenring.exe" in keys
+    assert "exe:wineserver" not in keys and "exe:services.exe" not in keys and "exe:reaper" not in keys
+    assert keys.index("steam:1245620") < keys.index("exe:eldenring.exe")
+    assert len(keys) == len(set(keys))
+
+
+def test_appid_cero_no_cuenta():
+    assert loropad.game_keys([(1, "reaper", ["reaper", "SteamLaunch", "AppId=0", "--", "x"])]) == []
+
+
+@pytest.mark.parametrize("text,key", [
+    ("1245620", "steam:1245620"), ("steam:730", "steam:730"), ("Steam: 730", "steam:730"),
+    ("EldenRing.exe", "exe:eldenring.exe"), ("C:\\Juegos\\Hades\\Hades.exe", "exe:hades.exe"),
+    ("/opt/juego/bin/hl2_linux", "exe:hl2_linux"), ("exe:hl2_linux", "exe:hl2_linux"), ("   ", ""), ("", ""),
+])
+def test_lo_que_escribe_el_usuario(text, key):
+    assert loropad.normalize_match(text) == key
+
+
+def _prof(pid, match, enabled=True, pads=None):
+    return {"id": pid, "name": pid, "match": match, "enabled": enabled, "pads": pads or {}}
+
+
+def test_elige_el_primer_perfil_que_coincide():
+    profiles = [_prof("a", ["exe:otro.exe"]), _prof("b", ["steam:1245620"]), _prof("c", ["exe:eldenring.exe"])]
+    assert loropad.match_profile(profiles, ["exe:eldenring.exe", "steam:1245620"])["id"] == "b"
+    assert loropad.match_profile(profiles, ["exe:nada"]) is None
+    assert loropad.match_profile([], ["exe:eldenring.exe"]) is None
+
+
+def test_perfil_apagado_no_se_usa():
+    assert loropad.match_profile([_prof("a", ["exe:x"], enabled=False)], ["exe:x"]) is None
+
+
+def test_nombre_largo_cortado_por_linux():
+    """Linux corta el nombre del proceso a 15 letras: «HorizonZeroDawn.exe» aparece como «HorizonZeroDawn»."""
+    profiles = [_prof("hzd", ["exe:horizonzerodawn.exe"])]
+    keys = loropad.game_keys([(1, "HorizonZeroDawn", ["./HorizonZeroDawn"])])
+    assert loropad.match_profile(profiles, keys)["id"] == "hzd"
+
+
+def test_nombre_del_juego_de_steam(tmp_path):
+    home = tmp_path / "home"
+    lib1 = home / ".local/share/Steam/steamapps"
+    lib1.mkdir(parents=True)
+    lib2 = tmp_path / "disco2" / "SteamLibrary" / "steamapps"
+    lib2.mkdir(parents=True)
+    (lib1 / "libraryfolders.vdf").write_text(
+        '"libraryfolders"\n{\n "0" { "path" "%s" }\n "1" { "path" "%s" }\n}\n'
+        % (home / ".local/share/Steam", tmp_path / "disco2" / "SteamLibrary"))
+    (lib2 / "appmanifest_1245620.acf").write_text('"AppState"\n{\n\t"appid"\t"1245620"\n\t"name"\t"ELDEN RING"\n}\n')
+    assert loropad.steam_game_name("1245620", str(home)) == "ELDEN RING"
+    assert loropad.steam_game_name("999", str(home)) == ""
+    assert loropad.match_label("steam:1245620", str(home)) == "ELDEN RING · Steam (AppId 1245620)"
+    assert loropad.match_label("steam:999", str(home)) == "Steam (AppId 999)"
+    assert loropad.match_label("exe:hades.exe") == "hades.exe"
+
+
+# ---------------------------------------------------------------- archivo de perfiles
+def test_perfiles_guardar_y_leer(tmp_path):
+    path = str(tmp_path / "p" / "profiles.json")
+    profs = [_prof("p1", ["steam:730"], pads={"045E:028E": {"name": "Xbox", "axes": {"0": [-30000, 30000, 2400]}}})]
+    loropad.save_profiles(profs, path)
+    assert loropad.load_profiles(path) == profs
+
+
+def test_perfiles_dañados_se_descartan(tmp_path):
+    path = tmp_path / "profiles.json"
+    assert loropad.load_profiles(str(path)) == []                 # no existe
+    path.write_text("{roto")
+    assert loropad.load_profiles(str(path)) == []
+    path.write_text(json.dumps({"profiles": [
+        {"id": "a", "name": "Bien", "match": ["Hades.exe"],
+         "pads": {"045e:028e": {"axes": {"0": [-100, 100, 5], "1": [5, 1, 0], "3": [1, 2]}},
+                  "054C:0CE6": None, "057E:2009": {"axes": {"x": [1, 2, 3]}}}},
+        {"id": "a", "match": ["1245620"], "pads": {}},          # id repetido: se arregla
+        {"id": "c", "match": [], "pads": {}},                    # sin juego: se descarta
+        {"id": "d", "match": "no es lista", "pads": {"x": 1}},  # roto: se descarta
+        "basura",
+    ]}))
+    profs = loropad.load_profiles(str(path))
+    assert [p["id"] for p in profs] == ["a", "a_"]
+    assert profs[0]["match"] == ["exe:hades.exe"]
+    assert profs[0]["pads"] == {"045E:028E": {"name": "", "axes": {"0": [-100, 100, 5]}}}
+    assert profs[1]["match"] == ["steam:1245620"] and profs[1]["name"].startswith("Steam")
+    path.write_text("[1, 2]")
+    assert loropad.load_profiles(str(path)) == []
+
+
+def test_ids_nuevos_no_se_repiten():
+    assert loropad.new_profile_id([_prof("p2", []), _prof("p3", [])]) == "p4"
+    assert loropad.new_profile_id([]) == "p1"
+
+
+def test_zona_muerta_para_mostrar():
+    entry = {"axes": {str(e.ABS_X): [-32768, 32767, 2621], str(e.ABS_RX): [-32768, 32767, 1966]}}
+    assert loropad.profile_deadzones(entry) == "izq. 8 % · der. 6 %"
+    assert loropad.profile_deadzones({"axes": {}}) == ""
+
+
+# ---------------------------------------------------------------- Steam Input
+def test_mandos_virtuales_de_steam(tmp_path):
+    root = tmp_path / "sys"
+    for ev, vid, pid, name in (("event3", "045e", "028e", "Microsoft X-Box 360 pad"),
+                               ("event20", "28de", "11ff", "Microsoft X-Box 360 pad 0"),
+                               ("event21", "28de", "1205", "Steam Deck"),             # mando de verdad
+                               ("event22", "0000", "0000", "Steam Virtual Gamepad")):
+        dev = root / "devices" / "virtual" / ev
+        (dev / "id").mkdir(parents=True)
+        (dev / "id" / "vendor").write_text(vid + "\n")
+        (dev / "id" / "product").write_text(pid + "\n")
+        (dev / "name").write_text(name + "\n")
+        _event(root, ev, dev)
+    assert loropad.steam_virtual_pads(str(root)) == ["Microsoft X-Box 360 pad 0", "Steam Virtual Gamepad"]
+    assert loropad.steam_virtual_pads(str(tmp_path / "vacio")) == []
+
+
+def test_que_tiene_abierto_steam(tmp_path):
+    root = tmp_path / "proc"
+    root.mkdir()
+    _proc(root, 5, "steam", ["/home/yo/.steam/ubuntu12_32/steam", "-silent"],
+          fds=["/dev/hidraw3", "/dev/input/event20", "socket:[1]", "/dev/input/event7"])
+    _proc(root, 6, "steamwebhelper", ["steamwebhelper"], fds=["/dev/hidraw9"])
+    nodes = ["/dev/input/event7", "/dev/hidraw3", "/dev/input/event30"]
+    assert loropad.steam_open_nodes(nodes, str(root)) == ["/dev/hidraw3", "/dev/input/event7"]
+
+
+def test_steam_cerrado(tmp_path):
+    root = tmp_path / "proc"
+    root.mkdir()
+    _proc(root, 6, "steamwebhelper", ["steamwebhelper"], fds=["/dev/hidraw3"])
+    assert loropad.steam_open_nodes(["/dev/hidraw3"], str(root)) is None
+
+
+# ---------------------------------------------------------------- todo traducido
+def test_todos_los_textos_tienen_ingles():
+    import ast
+    tree = ast.parse(open(os.path.join(ROOT, "loropad.py"), encoding="utf-8").read())
+    faltan = []
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and getattr(node.func, "id", None) == "T" and node.args
+                and isinstance(node.args[0], ast.Constant) and node.args[0].value not in loropad.EN):
+            faltan.append(node.args[0].value)
+    faltan += [s for s in list(loropad.BATTERY_STATUS.values()) + ["izq.", "der."] if s not in loropad.EN]
+    assert faltan == []
+
+
+# ---------------------------------------------------------------- la ventana con mandos de mentira
+STICK = evdev.AbsInfo(0, -32768, 32767, 16, 128, 0)
+TRIG = evdev.AbsInfo(0, 0, 255, 0, 0, 0)
+
+
+class FakeDev:
+    """Lo mínimo de evdev.InputDevice que usa LoroPad, con los ejes guardados «en el kernel»."""
+    fail_set = False
+
+    def __init__(self, path, name="8BitDo Ultimate 2C Wired Controller", vid=0x2DC8, pid=0x3106):
+        self.path, self.name, self.uniq = path, name, ""
+        self.info = evdev.device.DeviceInfo(bustype=e.BUS_USB, vendor=vid, product=pid, version=1)
+        self.kernel = {e.ABS_X: STICK, e.ABS_Y: STICK, e.ABS_RX: STICK, e.ABS_RY: STICK,
+                       e.ABS_Z: TRIG, e.ABS_RZ: TRIG}
+        self._r, self._w = os.pipe()
+        self.fd = self._r
+        self.closed = False
+
+    def capabilities(self, absinfo=False):
+        caps = {e.EV_KEY: [e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST, e.BTN_TL, e.BTN_TR,
+                           e.BTN_SELECT, e.BTN_START, e.BTN_MODE, e.BTN_THUMBL, e.BTN_THUMBR]}
+        if absinfo:
+            caps[e.EV_ABS] = list(self.kernel.items())
+        else:
+            caps[e.EV_ABS] = list(self.kernel)
+            caps[e.EV_FF] = [e.FF_RUMBLE]
+        return caps
+
+    def absinfo(self, code):
+        return self.kernel[code]
+
+    def set_absinfo(self, code, min=None, max=None, fuzz=None, flat=None, resolution=None):
+        if self.fail_set:
+            raise OSError(19, "No such device")
+        old = self.kernel[code]
+        self.kernel[code] = evdev.AbsInfo(old.value, old.min if min is None else min, old.max if max is None else max,
+                                          old.fuzz if fuzz is None else fuzz, old.flat if flat is None else flat,
+                                          old.resolution if resolution is None else resolution)
+
+    def read(self):
+        raise BlockingIOError
+
+    def grab(self):
+        pass
+
+    def ungrab(self):
+        pass
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            os.close(self._r)
+            os.close(self._w)
+
+
+@pytest.fixture
+def win(tmp_path, monkeypatch):
+    from PySide6.QtCore import QSettings
+    from PySide6.QtWidgets import QApplication, QSystemTrayIcon
+    app = QApplication.instance() or QApplication([])
+    QSettings.setPath(QSettings.NativeFormat, QSettings.UserScope, str(tmp_path / "settings"))
+    for name in ("CALIB_FILE", "MAPPINGS_FILE", "HIDDEN_FILE", "PROFILES_FILE"):
+        monkeypatch.setattr(loropad, name, str(tmp_path / os.path.basename(getattr(loropad, name))))
+    monkeypatch.setattr(loropad, "SERVER_NAME", f"loropad-perfiles-{os.getpid()}")
+    monkeypatch.setattr(loropad, "legacy_system_files", lambda: [])
+    monkeypatch.setattr(loropad, "fetch_latest_release", lambda timeout=8: pytest.fail("no debía consultar GitHub"))
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True))
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: None)
+    monkeypatch.setattr(loropad, "running_processes", lambda proc_root="/proc": [])
+    monkeypatch.setattr(loropad, "steam_virtual_pads", lambda sys_root="/sys": [])
+    monkeypatch.setattr(loropad.evdev, "InputDevice", FakeDev)
+    w = loropad.Main()
+    w.msgs = []
+    monkeypatch.setattr(w, "notify", lambda title, text: w.msgs.append((title, text)))
+    w.show()
+    w.activateWindow()
+    app.processEvents()
+    yield w
+    for t in (w.ui_timer, w.scan_timer, w.watch_timer):
+        t.stop()
+    w.virtuals.clear()
+    for pad in list(w.pads.values()):
+        pad.close()
+    w.pads.clear()
+    w.server.close()
+    if w.tray:
+        w.tray.hide()
+    w.hide()
+    w.deleteLater()                       # sin ventanas viejas con temporizadores vivos entre pruebas
+    from PySide6.QtCore import QEvent
+    app.sendPostedEvents(None, QEvent.DeferredDelete)
+
+
+def conectar(w, n=7, **kw):
+    path = f"/dev/input/event{n}"
+    info = dict(path=path, event=f"event{n}", name="x", is_gamepad=True, is_joystick=True, js=[])
+    w.pads[path] = loropad.Pad(info) if not kw else _pad_con(info, **kw)
+    w.pads[path].label = w.pads[path].name
+    w._rebuild_combo(select=path)
+    w._on_pad_connected(w.pads[path])
+    return w.pads[path]
+
+
+def _pad_con(info, **kw):
+    orig = loropad.evdev.InputDevice
+    loropad.evdev.InputDevice = lambda path: FakeDev(path, **kw)
+    try:
+        return loropad.Pad(info)
+    finally:
+        loropad.evdev.InputDevice = orig
+
+
+def desconectar(w, pad):
+    pad.disconnected = True
+    w.scan()
+
+
+def perfil(w, game="steam:1245620", dz=10, key=None, name="Elden Ring"):
+    """Crea un perfil con la pestaña Calibración: zona muerta dz % en los dos sticks."""
+    w.sp_dz_l.setValue(dz)
+    w.sp_dz_r.setValue(dz)
+    w._profile_dialog = lambda title, name_="", match="": (name, game)
+    w._profile_new()
+    return next(p for p in w.profiles if game in p["match"])
+
+
+def test_pestanas_y_ventana_sin_mandos(win):
+    titles = [win.tabs.tabText(i) for i in range(win.tabs.count())]
+    assert titles == ["Prueba", "Xbox virtual", "Calibración", "Perfiles", "Información", "Diagnóstico", "Ajustes"]
+    enabled = {win.tabs.tabText(i): win.tabs.isTabEnabled(i) for i in range(win.tabs.count())}
+    assert enabled["Perfiles"] and not enabled["Xbox virtual"] and not enabled["Calibración"]
+    assert not enabled["Información"]
+    assert not win.btn_pnew.isEnabled()
+    assert not win.lbl_batt.isVisible()
+    win._watch()                                           # sin mandos ni perfiles: no pasa nada
+
+
+def test_crear_perfil_desde_la_calibracion(win):
+    pad = conectar(win)
+    assert win.tabs.isTabEnabled(win.tabs.indexOf(win.need_pad[0]))
+    prof = perfil(win)
+    entry = prof["pads"]["2DC8:3106"]
+    half = (32767 - -32768) / 2
+    assert entry["axes"][str(e.ABS_X)][2] == round(half * 0.10)
+    assert set(entry["axes"]) == {str(c) for c in (e.ABS_X, e.ABS_Y, e.ABS_RX, e.ABS_RY)}
+    saved = loropad.load_profiles()
+    assert saved == win.profiles and saved[0]["name"] == "Elden Ring"
+    assert win.tbl_prof.rowCount() == 1 and "izq. 10 %" in win.tbl_prof.item(0, 2).text()
+    assert pad.dev.kernel[e.ABS_X].flat == 128                  # crear el perfil no cambia nada todavía
+    assert win.active_profile is None
+
+
+def test_el_mismo_juego_actualiza_el_perfil(win):
+    conectar(win)
+    perfil(win, dz=10)
+    perfil(win, dz=20, name="Elden Ring 2")
+    assert len(win.profiles) == 1 and win.profiles[0]["name"] == "Elden Ring 2"
+    assert win.profiles[0]["pads"]["2DC8:3106"]["axes"][str(e.ABS_X)][2] == round(32767.5 * 0.2)
+
+
+def test_se_aplica_al_abrir_el_juego_y_vuelve_al_cerrarlo(win):
+    pad = conectar(win)
+    antes = dict(pad.dev.kernel)
+    perfil(win, dz=12)
+    win._check_profiles(keys=["exe:plasmashell", "steam:1245620"])
+    assert win.active_profile["name"] == "Elden Ring"
+    assert pad.dev.kernel[e.ABS_X].flat == round(32767.5 * 0.12)
+    assert pad.absinfo[e.ABS_X].flat == pad.dev.kernel[e.ABS_X].flat       # lo ven la pantalla y el virtual
+    assert abs(pad.deadzone(e.ABS_X) - 0.12) < 0.001
+    assert pad.dev.kernel[e.ABS_Z] == antes[e.ABS_Z]                          # los gatillos no se tocan
+    assert win.msgs[-1] == ("Perfil «Elden Ring» aplicado", pad.label)
+    assert "Perfil activo: Elden Ring" in win.lbl_profile_now.text()
+    assert "🎯 Perfil: Elden Ring" in win.tray.toolTip()
+    assert win.lbl_calib_profile.isVisibleTo(win) or not win.lbl_calib_profile.isHidden()
+    n = len(win.msgs)
+    win._check_profiles(keys=["steam:1245620"])                              # sigue abierto: nada nuevo
+    assert len(win.msgs) == n
+    win._check_profiles(keys=["exe:plasmashell"])                            # se cerró el juego
+    assert win.active_profile is None and pad.dev.kernel == antes
+    assert pad.absinfo == {c: ai for c, ai in antes.items()}
+    assert "Perfil" not in win.tray.toolTip()
+    assert win.lbl_calib_profile.isHidden()
+
+
+def test_cambio_directo_de_un_juego_a_otro(win):
+    pad = conectar(win)
+    antes = dict(pad.dev.kernel)
+    perfil(win, game="steam:1", dz=5, name="Uno")
+    perfil(win, game="exe:dos.exe", dz=30, name="Dos")
+    win._check_profiles(keys=["steam:1"])
+    win._check_profiles(keys=["exe:dos.exe"])
+    assert win.active_profile["name"] == "Dos"
+    assert pad.dev.kernel[e.ABS_X].flat == round(32767.5 * 0.30)
+    win._check_profiles(keys=[])
+    assert pad.dev.kernel == antes                 # vuelve a lo de antes del primero, no a lo del primero
+
+
+def test_mando_que_no_esta_en_el_perfil_no_se_toca(win):
+    a = conectar(win, 7)
+    perfil(win, dz=15)
+    b = conectar(win, 8, name="Xbox 360 Controller", vid=0x045E, pid=0x028E)
+    antes_b = dict(b.dev.kernel)
+    win._check_profiles(keys=["steam:1245620"])
+    assert a.dev.kernel[e.ABS_X].flat != 128 and b.dev.kernel == antes_b
+    assert set(win.profile_base) == {a.path}
+
+
+def test_mando_conectado_con_el_juego_abierto(win):
+    perfil_pad = conectar(win, 7)
+    perfil(win, dz=15)
+    desconectar(win, perfil_pad)
+    win._check_profiles(keys=["steam:1245620"])
+    assert win.active_profile and win.profile_base == {}
+    assert "ningún mando conectado" in win.lbl_profile_now.text()
+    pad = conectar(win, 9)                                    # mismo modelo, otro nodo
+    assert pad.dev.kernel[e.ABS_X].flat == round(32767.5 * 0.15)
+    assert win.msgs[-1][0] == "Perfil «Elden Ring» aplicado"
+    desconectar(win, pad)                                      # se desconecta en pleno juego
+    assert win.profile_base == {}
+    win._check_profiles(keys=[])                              # cerrar el juego después no falla
+    assert win.active_profile is None
+
+
+def test_aplicar_a_mano_durante_el_juego_manda(win):
+    pad = conectar(win)
+    perfil(win, dz=15)
+    win._check_profiles(keys=["steam:1245620"])
+    win.sp_dz_l.setValue(3)
+    win._calib_apply()                                       # «Aplicar ahora»
+    assert pad.path not in win.profile_base
+    manual = dict(pad.dev.kernel)
+    win._check_profiles(keys=[])
+    assert pad.dev.kernel == manual                          # cerrar el juego no deshace lo hecho a mano
+
+
+def test_restaurar_durante_el_juego(win, monkeypatch):
+    pad = conectar(win)
+    antes = dict(pad.dev.kernel)
+    perfil(win, dz=15)
+    win._check_profiles(keys=["steam:1245620"])
+    win._calib_restore()
+    assert pad.dev.kernel == antes and pad.path not in win.profile_base
+    win._check_profiles(keys=[])
+    assert pad.dev.kernel == antes
+
+
+def test_si_el_mando_no_deja_aplicar(win):
+    pad = conectar(win)
+    antes = dict(pad.dev.kernel)
+    perfil(win, dz=15)
+    FakeDev.fail_set = True
+    try:
+        win._check_profiles(keys=["steam:1245620"])
+    finally:
+        FakeDev.fail_set = False
+    assert win.active_profile and win.profile_base == {} and pad.dev.kernel == antes
+    assert not [m for m in win.msgs if m[0].startswith("Perfil")]
+
+
+def test_falla_a_mitad_y_deshace_lo_aplicado(win):
+    pad = conectar(win)
+    antes = dict(pad.dev.kernel)
+    perfil(win, dz=15)
+    real = FakeDev.set_absinfo
+    llamadas = []
+
+    def falla_al_tercero(self, code, **kw):
+        llamadas.append(code)
+        if len(llamadas) == 3:
+            raise OSError(5, "Input/output error")
+        return real(self, code, **kw)
+    FakeDev.set_absinfo = falla_al_tercero
+    try:
+        win._check_profiles(keys=["steam:1245620"])
+    finally:
+        FakeDev.set_absinfo = real
+    assert pad.dev.kernel == antes and win.profile_base == {}
+
+
+def test_despues_de_guardar_permanente_se_vuelve_a_poner(win):
+    """Guardar la calibración permanente hace que udev reponga los valores en todos los mandos."""
+    a = conectar(win, 7)
+    perfil(win, dz=15)
+    win._check_profiles(keys=["steam:1245620"])
+    a.dev.kernel = {c: STICK if c not in (e.ABS_Z, e.ABS_RZ) else TRIG for c in a.dev.kernel}  # lo que hace udev
+    win._reapply_profile()
+    assert a.dev.kernel[e.ABS_X].flat == round(32767.5 * 0.15) and a.absinfo[e.ABS_X].flat == a.dev.kernel[e.ABS_X].flat
+
+
+def test_pausar_los_perfiles(win):
+    pad = conectar(win)
+    antes = dict(pad.dev.kernel)
+    perfil(win, dz=15)
+    win._check_profiles(keys=["steam:1245620"])
+    win.chk_profiles.setChecked(False)
+    assert win.active_profile is None and pad.dev.kernel == antes
+    assert "en pausa" in win.lbl_profile_now.text()
+    win._check_profiles(keys=["steam:1245620"])
+    assert win.active_profile is None
+    win.chk_profiles.setChecked(True)                          # vuelve a mirar los juegos (aquí: ninguno)
+    assert win.active_profile is None
+
+
+def test_quitar_el_perfil_del_juego_abierto(win, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    pad = conectar(win)
+    antes = dict(pad.dev.kernel)
+    perfil(win, dz=15)
+    monkeypatch.setattr(loropad, "running_processes", lambda proc_root="/proc": [(1, "reaper", ["reaper", "AppId=1245620"])])
+    win._check_profiles()
+    assert win.active_profile
+    win.tbl_prof.selectRow(0)
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.Yes)
+    win._profile_delete()
+    assert win.profiles == [] and win.active_profile is None and pad.dev.kernel == antes
+    assert loropad.load_profiles() == [] and win.tbl_prof.rowCount() == 0
+
+
+def test_editar_el_perfil_del_juego_abierto(win, monkeypatch):
+    pad = conectar(win)
+    perfil(win, dz=15)
+    monkeypatch.setattr(loropad, "running_processes", lambda proc_root="/proc": [(1, "reaper", ["reaper", "AppId=1245620"])])
+    win._check_profiles()
+    win.tbl_prof.selectRow(0)
+    win.sp_dz_l.setValue(25)
+    win._profile_update()                                    # «Poner la calibración actual de este mando»
+    assert pad.dev.kernel[e.ABS_X].flat == round(32767.5 * 0.25)
+    win._profile_dialog = lambda *a: ("Otro nombre", "exe:otro.exe")
+    win._profile_edit()                                      # ahora es para otro juego: deja de aplicarse
+    assert win.profiles[0]["match"] == ["exe:otro.exe"] and win.active_profile is None
+    assert pad.dev.kernel[e.ABS_X].flat == 128
+
+
+def test_editar_a_un_juego_que_ya_tiene_perfil(win, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+    conectar(win)
+    perfil(win, game="steam:1", name="Uno")
+    perfil(win, game="steam:2", name="Dos")
+    avisos = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: avisos.append(a[2]))
+    win.tbl_prof.selectRow(1)
+    win._profile_dialog = lambda *a: ("Dos", "steam:1")
+    win._profile_edit()
+    assert avisos == ["Ese juego ya tiene el perfil «Uno»."] and win.profiles[1]["match"] == ["steam:2"]
+
+
+def test_el_dialogo_de_perfil(win, monkeypatch):
+    from PySide6.QtWidgets import QComboBox, QDialog, QLineEdit
+    conectar(win)
+    monkeypatch.setattr(loropad, "running_processes", lambda proc_root="/proc": [
+        (1, "reaper", ["reaper", "SteamLaunch", "AppId=1245620", "--", "x"]),
+        (2, "hades.exe", ["C:\\Juegos\\Hades.exe"]), (3, "firefox", ["/usr/lib/firefox/firefox"])])
+    monkeypatch.setattr(loropad, "steam_game_name", lambda appid, home=None: "ELDEN RING")
+
+    def elegir(texto, indice=None):
+        def exec_(dlg):
+            cb = dlg.findChild(QComboBox)
+            items = [cb.itemData(i) for i in range(cb.count())]
+            assert items == ["steam:1245620", "exe:hades.exe"]          # firefox no es un juego
+            if indice is not None:
+                cb.setCurrentIndex(indice)
+            else:
+                cb.setEditText(texto)
+            return QDialog.Accepted
+        monkeypatch.setattr(QDialog, "exec", exec_)
+    elegir(None, 0)
+    assert win._profile_dialog("t") == ("ELDEN RING", "steam:1245620")       # el nombre sale solo
+    elegir("C:\\Games\\Celeste.exe")
+    assert win._profile_dialog("t") == ("celeste.exe", "exe:celeste.exe")
+    elegir("730")
+    assert win._profile_dialog("t")[1] == "steam:730"
+
+    def editar(dlg):
+        cb = dlg.findChild(QComboBox)
+        assert cb.currentData() == "exe:viejo.exe" and dlg.findChild(QLineEdit, "") is not None
+        return QDialog.Accepted
+    monkeypatch.setattr(QDialog, "exec", editar)
+    assert win._profile_dialog("t", "Viejo", "exe:viejo.exe") == ("Viejo", "exe:viejo.exe")
+    monkeypatch.setattr(QDialog, "exec", lambda dlg: QDialog.Rejected)
+    assert win._profile_dialog("t") is None
+
+
+def test_dialogo_vacio_no_se_acepta(win, monkeypatch):
+    from PySide6.QtWidgets import QDialog, QMessageBox, QPushButton
+    avisos = []
+    monkeypatch.setattr(QMessageBox, "information", lambda *a, **k: avisos.append(a[2]))
+
+    def exec_(dlg):
+        guardar = [b for b in dlg.findChildren(QPushButton) if b.text() == "Guardar"][0]
+        guardar.click()
+        assert dlg.result() != QDialog.Accepted
+        return QDialog.Rejected
+    monkeypatch.setattr(QDialog, "exec", exec_)
+    assert win._profile_dialog("t") is None and avisos == ["Elige o escribe el juego."]
+
+
+def test_dos_mandos_en_el_mismo_perfil(win):
+    a = conectar(win, 7)
+    perfil(win, dz=10)
+    b = conectar(win, 8, name="Xbox 360 Controller", vid=0x045E, pid=0x028E)
+    perfil(win, dz=20)
+    prof = win.profiles[0]
+    assert set(prof["pads"]) == {"2DC8:3106", "045E:028E"}
+    win._check_profiles(keys=["steam:1245620"])
+    assert a.dev.kernel[e.ABS_X].flat == round(32767.5 * 0.10)
+    assert b.dev.kernel[e.ABS_X].flat == round(32767.5 * 0.20)
+    assert set(win.profile_base) == {a.path, b.path}
+
+
+def test_perfiles_al_iniciar(win, monkeypatch):
+    """Un perfil guardado se lee al abrir LoroPad y se aplica en cuanto ve el juego abierto."""
+    conectar(win)
+    perfil(win, dz=18)
+    win.profiles = []                                         # como si LoroPad se abriera de nuevo
+    win.profiles = loropad.load_profiles()
+    win.active_profile = None
+    monkeypatch.setattr(loropad, "running_processes", lambda proc_root="/proc": [(1, "reaper", ["reaper", "AppId=1245620"])])
+    win._watch()
+    assert win.active_profile["name"] == "Elden Ring"
+
+
+def test_vigilancia_no_se_corta_por_un_error(win, monkeypatch, capsys):
+    llamadas = []
+    monkeypatch.setattr(win, "_check_profiles", lambda: 1 / 0)
+    monkeypatch.setattr(win, "_check_steam", lambda: llamadas.append("steam"))
+    monkeypatch.setattr(win, "_refresh_battery", lambda: llamadas.append("bateria"))
+    win._watch_n = 0
+    win._watch()
+    assert llamadas == ["steam", "bateria"] and "division by zero" in capsys.readouterr().err
+    win._watch()
+    assert llamadas == ["steam", "bateria", "steam"]                # la batería, cada 10 vueltas
+
+
+def test_vigilancia_real_con_proc_de_mentira(win, monkeypatch, proc):
+    """El camino completo: /proc -> claves -> perfil, sin atajos."""
+    pad = conectar(win)
+    perfil(win, dz=15, game="exe:eldenring.exe")
+    monkeypatch.setattr(loropad, "running_processes", lambda proc_root="/proc": REAL_RUNNING(str(proc)))
+    win._watch()
+    assert win.active_profile and pad.dev.kernel[e.ABS_X].flat == round(32767.5 * 0.15)
+    os.unlink(proc / "21" / "cmdline")                        # el juego se cerró a mitad de la lectura
+    import shutil
+    shutil.rmtree(proc / "21")
+    win._watch()
+    assert win.active_profile is None and pad.dev.kernel[e.ABS_X].flat == 128
+
+
+# ---------------------------------------------------------------- batería en la ventana y la bandeja
+def test_bateria_junto_al_reloj(win, monkeypatch):
+    pad = conectar(win)
+    niveles = {"event7": {"percent": 80, "approx": False, "status": "Discharging"}}
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: niveles.get(ev))
+    win._refresh_battery()
+    assert win.lbl_batt.text() == "🔋 80 %" and not win.lbl_batt.isHidden()
+    assert f"🔋 {pad.label}: 80 % (descargando)" in win.tray.toolTip()
+    assert [a.text() for a in win.batt_actions] == [f"🔋 {pad.label}: 80 % (descargando)"]
+    assert not win.batt_actions[0].isEnabled()
+    assert win._tray_icon_key == ("mono", (80, False))
+    assert not win.msgs
+
+    niveles["event7"] = {"percent": 12, "approx": False, "status": "Discharging"}
+    win._refresh_battery()
+    assert win.msgs == [("Batería baja", f"{pad.label}: 12 % (descargando)")]
+    assert win.lbl_batt.text() == "🪫 12 %" and "da4453" in win.lbl_batt.styleSheet()
+    niveles["event7"] = {"percent": 10, "approx": False, "status": "Discharging"}
+    win._refresh_battery()
+    assert len(win.msgs) == 1                                  # avisa una sola vez
+    niveles["event7"] = {"percent": 10, "approx": False, "status": "Charging"}
+    win._refresh_battery()
+    assert win.lbl_batt.text() == "🔌 10 %" and win._tray_icon_key[1] == (10, True)
+    niveles["event7"] = {"percent": 9, "approx": False, "status": "Discharging"}
+    win._refresh_battery()
+    assert len(win.msgs) == 2                                  # se cargó y volvió a bajar: avisa otra vez
+
+    niveles.clear()                                            # el mando deja de informar
+    win._refresh_battery()
+    assert win.lbl_batt.isHidden() and win.batt_actions == [] and win._tray_icon_key == ("mono", None)
+
+
+def test_bateria_del_mas_descargado_en_el_icono(win, monkeypatch):
+    conectar(win, 7)
+    conectar(win, 8, name="Xbox 360 Controller", vid=0x045E, pid=0x028E)
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: {
+        "event7": {"percent": 70, "approx": False, "status": "Discharging"},
+        "event8": {"percent": 30, "approx": True, "status": ""}}[ev])
+    win._refresh_battery()
+    assert win._tray_icon_key == ("mono", (30, False)) and len(win.batt_actions) == 2
+    assert "≈ 30 %" in win.tray.toolTip()
+    win.chk_traybatt.setChecked(False)                          # Ajustes: sin barrita
+    assert win._tray_icon_key == ("mono", None)
+    assert win.settings.value("tray_battery") == "false"
+    win.chk_traybatt.setChecked(True)
+    assert win._tray_icon_key == ("mono", (30, False))
+
+
+def test_bateria_al_desconectar(win, monkeypatch):
+    pad = conectar(win)
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: {"percent": 5, "approx": False, "status": "Discharging"})
+    win._refresh_battery()
+    desconectar(win, pad)
+    assert win.battery == {} and win.battery_low == set() and win.batt_actions == []
+    assert win.lbl_batt.isHidden()
+
+
+def test_dibujo_de_la_barrita(win):
+    from PySide6.QtGui import QImage
+    def color(pct, x, charging=False):
+        img = loropad.battery_overlay(loropad.tray_icon("mono-dark"), pct, charging).pixmap(64, 64).toImage()
+        return img.convertToFormat(QImage.Format_ARGB32).pixelColor(x, 58).name()
+    assert color(70, 16) == "#27ae60" and color(70, 50) not in ("#27ae60", "#f6b400")   # verde hasta el 70 %
+    assert color(30, 10) == "#f6b400"                                     # amarilla
+    assert color(10, 3) == "#da4453" and color(10, 16) != "#da4453"       # roja y corta, pero visible
+    assert color(1, 3) == "#da4453"                                       # casi vacía: igual se ve
+    assert color(100, 60, charging=True) == "#3daee9"                    # azul cargando
+    assert loropad.battery_overlay(loropad.app_icon(), 0).availableSizes()
+
+
+# ---------------------------------------------------------------- Steam Input en la ventana
+class FakeVirtual:
+    def __init__(self):
+        self.ui = type("UI", (), {"device": type("D", (), {"path": "/dev/input/event30"})()})()
+        self.closed = False
+
+    def close(self):
+        self.closed = True
+
+
+def test_aviso_de_steam_input(win, monkeypatch):
+    pad = conectar(win)
+    win.virtuals[pad.path] = FakeVirtual()
+    vistos = []
+    monkeypatch.setattr(loropad, "hidraw_nodes", lambda ev: ["/dev/hidraw3"])
+    monkeypatch.setattr(loropad, "steam_open_nodes", lambda nodes, proc_root="/proc": vistos.append(nodes) or ["/dev/hidraw3"])
+    win._check_steam()
+    assert win.steam_clash is None and not win.msgs              # Steam Input no creó ningún mando
+    monkeypatch.setattr(loropad, "steam_virtual_pads", lambda sys_root="/sys": ["Microsoft X-Box 360 pad 0"])
+    win.chk_hide.setChecked(False)
+    win._check_steam()
+    assert vistos[-1] == [pad.path, "/dev/hidraw3", "/dev/input/event30"]
+    assert win.msgs == [("Steam Input choca con el mando virtual",
+                         "El juego puede recibir cada botón dos veces. Desactiva Steam Input para ese juego "
+                         "(más detalles en la pestaña Xbox virtual).")]
+    assert not win.box_steam.isHidden() and "Microsoft X-Box 360 pad 0" in win.box_steam.text()
+    assert "/dev/hidraw3" in win.box_steam.text()
+    assert win.tabs.tabText(win.tabs.indexOf(win.virtual_tab)) == "Xbox virtual ⚠"
+    assert "Steam Input choca" in win.tray.toolTip()
+    win._check_steam()
+    assert len(win.msgs) == 1                                   # no repite el aviso cada 3 s
+    win.chk_hide.setChecked(True)
+    win._show_steam_clash()
+    assert "/dev/hidraw3" not in win.box_steam.text()          # con el real oculto no hace falta el consejo
+    monkeypatch.setattr(loropad, "steam_virtual_pads", lambda sys_root="/sys": [])
+    win._check_steam()
+    assert win.steam_clash is None and win.box_steam.isHidden()
+    assert win.tabs.tabText(win.tabs.indexOf(win.virtual_tab)) == "Xbox virtual"
+    assert "Steam" not in win.tray.toolTip()
+
+
+def test_steam_sin_mando_virtual_no_avisa(win, monkeypatch):
+    conectar(win)
+    monkeypatch.setattr(loropad, "steam_virtual_pads", lambda sys_root="/sys": pytest.fail("no debía mirar"))
+    win._check_steam()                                          # sin mando virtual activo no hay choque
+    assert win.steam_clash is None
+
+
+def test_al_apagar_el_virtual_se_quita_el_aviso(win, monkeypatch):
+    pad = conectar(win)
+    win.virtuals[pad.path] = FakeVirtual()
+    monkeypatch.setattr(loropad, "steam_virtual_pads", lambda sys_root="/sys": ["Steam Virtual Gamepad"])
+    monkeypatch.setattr(loropad, "steam_open_nodes", lambda nodes, proc_root="/proc": None)
+    win._check_steam()
+    assert win.steam_clash == {"pads": ["Steam Virtual Gamepad"], "open": []}
+    win._deactivate_virtual(pad, notify=False)
+    assert win.steam_clash is None and win.box_steam.isHidden()
+
+
+def test_diagnostico_marca_el_mando_de_steam(win, monkeypatch):
+    nodos = {"/dev/input/event20": dict(path="/dev/input/event20", event="event20", name="Microsoft X-Box 360 pad 0",
+                                        is_gamepad=True, is_joystick=True, js=["js1"], js_visible=["js1"],
+                                        suspicious=False, hidden=False, readable=True, vendor="28de",
+                                        product="11ff", is_virtual=False)}
+    monkeypatch.setattr(loropad.glob, "glob", lambda pat: list(nodos) if pat == "/dev/input/event*" else [])
+    monkeypatch.setattr(loropad, "describe_node", lambda p: nodos[p])
+    win._refresh_diag()
+    assert win.tbl_diag.item(0, 2).text() == "🎮 Mando virtual de Steam Input"
+
+
+def test_al_salir_los_mandos_vuelven_a_lo_de_antes(win, monkeypatch):
+    """Si LoroPad se cierra con el juego abierto, el mando no se queda con el perfil puesto."""
+    from PySide6.QtWidgets import QApplication
+    pad = conectar(win)
+    antes = dict(pad.dev.kernel)
+    perfil(win, dz=15)
+    win._check_profiles(keys=["steam:1245620"])
+    dev = pad.dev
+    monkeypatch.setattr(QApplication, "quit", lambda: None)
+    win.quit_app()
+    assert dev.kernel == antes and not win.watch_timer.isActive() and win.active_profile is None
+    win.quitting = False
+
+
+def test_al_salir_por_senal_tambien(win, monkeypatch):
+    from PySide6.QtWidgets import QApplication
+    pad = conectar(win)
+    antes = dict(pad.dev.kernel)
+    perfil(win, dz=15)
+    win._check_profiles(keys=["steam:1245620"])
+    monkeypatch.setattr(QApplication, "quit", lambda: None)
+    win.quit_on_signal()
+    assert pad.dev.kernel == antes
+    win.quitting = False
+
+
+class FakeUInput:
+    def __init__(self, caps, **kw):
+        self.kw = kw
+        self._r, self._w = os.pipe()
+        self.fd = self._r
+        self.out = {}
+        self.device = type("D", (), {"path": "/dev/input/event40"})()
+
+    def write(self, etype, code, val):
+        self.out[(etype, code)] = val
+
+    def syn(self):
+        pass
+
+    def read(self):
+        raise BlockingIOError
+
+    def close(self):
+        os.close(self._r)
+        os.close(self._w)
+
+
+def test_el_perfil_llega_al_mando_virtual(win, monkeypatch):
+    """Con el Xbox virtual activo, la zona muerta del perfil cambia lo que ven los juegos."""
+    monkeypatch.setattr(loropad.evdev, "UInput", FakeUInput)
+    monkeypatch.setattr(loropad, "uinput_ready", lambda: True)
+    pad = conectar(win)
+    perfil(win, dz=15)
+    win.chk_hide.setChecked(False)
+    win._activate_virtual(pad)
+    vx = win.virtuals[pad.path]
+    pad.abs[e.ABS_X] = 3000                                    # stick un poco movido (≈ 9 %)
+    vx.on_report(pad)
+    assert vx.ui.out[(e.EV_ABS, e.ABS_X)] > 0
+    win._check_profiles(keys=["steam:1245620"])                # se abre el juego: zona muerta 15 %
+    vx.on_report(pad)
+    assert vx.ui.out[(e.EV_ABS, e.ABS_X)] == 0
+    win._check_profiles(keys=[])
+    vx.on_report(pad)
+    assert vx.ui.out[(e.EV_ABS, e.ABS_X)] > 0
+    monkeypatch.setattr(loropad, "steam_virtual_pads", lambda sys_root="/sys": ["Microsoft X-Box 360 pad 0"])
+    monkeypatch.setattr(loropad, "hidraw_nodes", lambda ev: [])
+    vistos = []
+    monkeypatch.setattr(loropad, "steam_open_nodes", lambda nodes, proc_root="/proc": vistos.append(nodes) or [])
+    win._check_steam()
+    assert vistos == [[pad.path, "/dev/input/event40"]] and win.steam_clash
+    win._deactivate_virtual(pad, notify=False)
+    assert win.virtuals == {} and win.steam_clash is None
+
+
+def test_el_mando_virtual_de_steam_no_se_elige(win, monkeypatch):
+    """El mando que crea Steam Input no aparece en la lista ni le quita el lugar al tuyo."""
+    pad = conectar(win)
+    nodos = {"/dev/input/event20": dict(path="/dev/input/event20", event="event20", name="Microsoft X-Box 360 pad 0",
+                                        is_gamepad=True, is_joystick=True, js=[], js_visible=[], suspicious=False,
+                                        hidden=False, readable=True, vendor="28de", product="11ff", is_virtual=False)}
+    monkeypatch.setattr(loropad.glob, "glob", lambda pat: [pad.path] + list(nodos) if pat == "/dev/input/event*" else [])
+    monkeypatch.setattr(loropad, "describe_node", lambda p: nodos[p])
+    win.scan()
+    assert list(win.pads) == [pad.path] and win.current is pad and "/dev/input/event20" in win.ignored
+    assert loropad.is_steam_virtual({"name": "Steam Virtual Gamepad"})
+    assert not loropad.is_steam_virtual({"vendor": "28de", "product": "1205", "name": "Steam Deck"})
+
+
+def test_menu_de_bateria_no_parpadea(win, monkeypatch):
+    conectar(win)
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: {"percent": 60, "approx": False, "status": "Discharging"})
+    win._refresh_battery()
+    primera = win.batt_actions[0]
+    win._refresh_battery()
+    win._update_tray()
+    assert win.batt_actions[0] is primera                   # mismo texto: no se rehace el menú
+
+
+def test_simulacion_larga_sin_errores(win, monkeypatch, capsys):
+    """500 pasos al azar (juegos que se abren y cierran, mandos que se conectan y desconectan, «Aplicar ahora»,
+    batería que cambia): nunca un error y, al final, cada mando vuelve exactamente a lo que tenía."""
+    import random
+    rnd = random.Random(2026)
+    monkeypatch.setattr(loropad, "battery_level",
+                        lambda ev: rnd.choice([None, {"percent": rnd.randint(0, 100), "approx": False,
+                                                      "status": rnd.choice(["Charging", "Discharging", ""])}]))
+    a = conectar(win, 7)
+    perfil(win, game="steam:1", dz=10, name="Uno")
+    b = conectar(win, 8, name="Xbox 360 Controller", vid=0x045E, pid=0x028E)
+    perfil(win, game="steam:1", dz=20, name="Uno")
+    perfil(win, game="exe:dos.exe", dz=30, name="Dos")
+    base = {7: dict(a.dev.kernel), 8: dict(b.dev.kernel)}
+    juegos = [[], ["steam:1"], ["exe:dos.exe"], ["steam:1", "exe:dos.exe"], ["exe:otro"]]
+    cuenta = {"aplicado": 0, "manual": 0}
+    for _ in range(500):
+        accion = rnd.randrange(6)
+        if accion == 0:
+            win._check_profiles(keys=rnd.choice(juegos))
+        elif accion == 1:                                        # desconectar uno
+            n = rnd.choice([7, 8])
+            pad = win.pads.get(f"/dev/input/event{n}")
+            if pad:
+                desconectar(win, pad)
+        elif accion == 2:                                        # reconectar
+            n = rnd.choice([7, 8])
+            if f"/dev/input/event{n}" not in win.pads:
+                p = conectar(win, n) if n == 7 else conectar(win, n, name="Xbox 360 Controller", vid=0x045E, pid=0x028E)
+                antes = win.profile_base.get(p.path, {})          # lo de antes del perfil (si se aplicó al conectar)
+                base[n] = {c: antes.get(c, ai) for c, ai in p.dev.kernel.items()}
+                assert base[n] == {c: (TRIG if c in (e.ABS_Z, e.ABS_RZ) else STICK) for c in base[n]}
+        elif accion == 3 and win.current:                       # «Aplicar ahora» a mano
+            win.sp_dz_l.setValue(rnd.randint(0, 40))
+            win._calib_apply()
+            cuenta["manual"] += 1
+            base[int(win.current.event[5:])] = dict(win.current.dev.kernel)
+        elif accion == 4:
+            win._refresh_battery()
+        else:
+            win._watch_n = rnd.randint(0, 20)
+            win._check_steam()
+        cuenta["aplicado"] += bool(win.profile_base)
+        for path, pad in win.pads.items():                      # la pantalla siempre ve lo mismo que el kernel
+            assert pad.absinfo == pad.dev.kernel
+            assert set(win.profile_base) <= set(win.pads)
+    win._check_profiles(keys=[])
+    for n, pad in ((int(p.event[5:]), p) for p in win.pads.values()):
+        assert pad.dev.kernel == base[n]
+    assert cuenta["aplicado"] > 50 and cuenta["manual"] > 30          # de verdad pasó por todos los caminos
+    assert "Traceback" not in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------- arreglos de la revisión
+def test_nombre_de_mando_con_bytes_raros(tmp_path):
+    """Algunos mandos baratos traen nombres que no son UTF-8: antes cortaban el escaneo de mandos."""
+    f = tmp_path / "name"
+    f.write_bytes(b"USB Gamepad \xa1\xff\n")
+    assert loropad.sys_read(str(f)).startswith("USB Gamepad ")
+    assert loropad.sys_read(str(tmp_path / "no-existe"), "x") == "x"
+
+
+def test_capacidades_rotas_no_cortan_el_escaneo(tmp_path, monkeypatch):
+    real_open = open
+    monkeypatch.setattr("builtins.open", lambda path, *a, **k: real_open(tmp_path / "caps", *a, **k)
+                        if str(path).endswith("capabilities/key") else real_open(path, *a, **k))
+    (tmp_path / "caps").write_text("zz 10\n")
+    assert loropad.sys_bits("event7", "key") == 0
+
+
+def test_dos_archivos_con_el_mismo_nombre_no_se_pisan(tmp_path, monkeypatch):
+    hechos = {}
+
+    class Proc:
+        returncode = 0
+        args = []
+
+        def __init__(self, args, **kw):
+            script = args[-1]
+            for part in script.split(" && "):
+                if part.startswith("install "):
+                    src, dest = part.split()[-2:]
+                    hechos[dest] = open(src.strip("'"), encoding="utf-8").read()
+
+        def poll(self):
+            return 0
+
+        def communicate(self):
+            return "", ""
+    monkeypatch.setattr(loropad.subprocess, "Popen", Proc)
+    monkeypatch.setattr(loropad.shutil, "which", lambda x: "/usr/bin/" + x)
+    ok, _ = loropad.run_as_root({"/etc/a/regla.rules": "uno ñ", "/etc/b/regla.rules": "dos ü"}, "true")
+    assert ok and hechos == {"/etc/a/regla.rules": "uno ñ", "/etc/b/regla.rules": "dos ü"}
+
+
+def test_vuelve_a_buscar_versiones_si_queda_abierto_dias(win, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(win, "check_updates", lambda manual=False: llamadas.append(manual))
+    assert win.update_timer.isActive() and win.update_timer.interval() == 6 * 3600 * 1000
+    win.update_timer.timeout.emit()
+    assert llamadas == [False]
+
+
+def test_fecha_de_consulta_rota_o_en_el_futuro(win, monkeypatch):
+    llamadas = []
+    monkeypatch.setattr(loropad, "fetch_latest_release", lambda timeout=8: llamadas.append(1) or ("0.0.1", "u"))
+    for valor in ("basura", time.time() + 10 * 86400):
+        win.settings.setValue("update_checked", valor)
+        win.check_updates(manual=False)
+        assert esperar_que(lambda: len(llamadas) and win.btn_check.isEnabled())
+        llamadas.clear()
+
+
+def esperar_que(cond, timeout=3.0):
+    from PySide6.QtWidgets import QApplication
+    fin = time.monotonic() + timeout
+    while time.monotonic() < fin:
+        QApplication.processEvents()
+        if cond():
+            return True
+        time.sleep(0.02)
+    return bool(cond())

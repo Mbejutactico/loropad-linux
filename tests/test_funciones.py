@@ -10,11 +10,11 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
-import padlab                                             # noqa: E402
+import loropad                                             # noqa: E402
 from evdev import ecodes as e                             # noqa: E402
 
-_loader = importlib.machinery.SourceFileLoader("padlab_helper", os.path.join(ROOT, "padlab-helper"))
-_spec = importlib.util.spec_from_loader("padlab_helper", _loader)
+_loader = importlib.machinery.SourceFileLoader("loropad_helper", os.path.join(ROOT, "loropad-helper"))
+_spec = importlib.util.spec_from_loader("loropad_helper", _loader)
 helper = importlib.util.module_from_spec(_spec)
 _loader.exec_module(helper)
 
@@ -25,25 +25,25 @@ XBOX_KEYS = [e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST, e.BTN_TL, e.BTN_T
 
 # ---------------------------------------------------------------- distribución de botones
 def test_bt_hid_gulikit_xw():
-    assert padlab.button_layout(0x045E, "xbox", GULIKIT_XW_KEYS) == "bt-hid"
+    assert loropad.button_layout(0x045E, "xbox", GULIKIT_XW_KEYS) == "bt-hid"
 
 
 def test_bt_hid_no_en_xbox_normal():
-    assert padlab.button_layout(0x045E, "xbox", XBOX_KEYS) is None
+    assert loropad.button_layout(0x045E, "xbox", XBOX_KEYS) is None
 
 
 def test_bt_hid_no_en_mando_generico():
-    assert padlab.button_layout(0x0079, "generic", GULIKIT_XW_KEYS) is None
+    assert loropad.button_layout(0x0079, "generic", GULIKIT_XW_KEYS) is None
 
 
 def test_bt_hid_codigos_correctos():
-    c = padlab.BT_HID_ROLE_CODES
+    c = loropad.BT_HID_ROLE_CODES
     assert (c["west"], c["north"], c["tl"], c["tr"], c["mode"]) == (e.BTN_C, e.BTN_NORTH, e.BTN_WEST, e.BTN_Z, e.KEY_MENU)
 
 
 def test_xpad_ordena_por_letra():
-    assert padlab.role_codes_for("xpad")["north"] == e.BTN_Y
-    assert padlab.role_codes_for("hid-generic")["north"] == e.BTN_NORTH
+    assert loropad.role_codes_for("xpad")["north"] == e.BTN_Y
+    assert loropad.role_codes_for("hid-generic")["north"] == e.BTN_NORTH
 
 
 @pytest.mark.parametrize("vid,name,driver,family", [
@@ -54,31 +54,31 @@ def test_xpad_ordena_por_letra():
     (0x0079, "USB Gamepad", "hid-generic", "generic"),
 ])
 def test_detecta_familia(vid, name, driver, family):
-    assert padlab.detect_family(vid, name, driver) == family
+    assert loropad.detect_family(vid, name, driver) == family
 
 
 # ---------------------------------------------------------------- nombres y dibujo
 def test_gulikit_usa_letras_l_r():
-    assert padlab.auto_names("GuliKit Controller XW", "xbox", "microsoft") == "lr"
+    assert loropad.auto_names("GuliKit Controller XW", "xbox", "microsoft") == "lr"
 
 
 def test_gulikit_en_modo_switch_usa_nintendo():
-    assert padlab.auto_names("GuliKit Controller", "nintendo", "nintendo") == "nintendo"
+    assert loropad.auto_names("GuliKit Controller", "nintendo", "nintendo") == "nintendo"
 
 
 def test_otro_mando_usa_su_familia():
-    assert padlab.auto_names("8BitDo Ultimate 2C", "xbox", "xpad") == "xbox"
-    assert padlab.auto_names("Raro", "desconocido") == "generic"
+    assert loropad.auto_names("8BitDo Ultimate 2C", "xbox", "xpad") == "xbox"
+    assert loropad.auto_names("Raro", "desconocido") == "generic"
 
 
 def test_gulikit_dibujo_nintendo():
-    assert padlab.auto_draw_family("GuliKit Controller XW", "xbox") == "nintendo"
-    assert padlab.auto_draw_family("Xbox Controller", "xbox") == "xbox"
+    assert loropad.auto_draw_family("GuliKit Controller XW", "xbox") == "nintendo"
+    assert loropad.auto_draw_family("Xbox Controller", "xbox") == "xbox"
 
 
 def test_posiciones_letras_en_nintendo():
-    assert padlab.face_positions("lr", "nintendo") == {"south": "east", "east": "south", "west": "north", "north": "west"}
-    assert padlab.face_positions("xbox", "xbox")["south"] == "south"
+    assert loropad.face_positions("lr", "nintendo") == {"south": "east", "east": "south", "west": "north", "north": "west"}
+    assert loropad.face_positions("xbox", "xbox")["south"] == "south"
 
 
 # ---------------------------------------------------------------- ícono de la bandeja
@@ -98,12 +98,12 @@ def test_icono_segun_panel_plasma(qapp, tmp_path, monkeypatch, plasma, expect_li
     (tmp_path / "plasmarc").write_text(f"[Theme]\nname={plasma}\n")
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CURRENT_DESKTOP", "KDE")
-    assert (_lightness(padlab.tray_icon("mono")) > 200) == expect_light
+    assert (_lightness(loropad.tray_icon("mono")) > 200) == expect_light
 
 
 def test_icono_forzado(qapp):
-    assert _lightness(padlab.tray_icon("mono-light")) > 200
-    assert _lightness(padlab.tray_icon("mono-dark")) < 60
+    assert _lightness(loropad.tray_icon("mono-light")) > 200
+    assert _lightness(loropad.tray_icon("mono-dark")) < 60
 
 
 # ---------------------------------------------------------------- lista de mandos ocultos
@@ -116,10 +116,10 @@ def test_icono_forzado(qapp):
     ("/dev/input/event5\n", 0o660, "/sys/class/input/event5", False),
 ])
 def test_lista_oculta_segura(dev, mode, sysp, ok):
-    assert padlab.safe_hidden_entry(dev, mode, sysp) is ok
+    assert loropad.safe_hidden_entry(dev, mode, sysp) is ok
 
 
-# ---------------------------------------------------------------- ayudante (padlab-helper)
+# ---------------------------------------------------------------- ayudante (loropad-helper)
 @pytest.mark.parametrize("node,ok", [
     ("/dev/input/event5", True), ("/dev/input/js0", True), ("/dev/hidraw12", True),
     ("/dev/input/mice", False), ("/dev/input/event5/../../sda", False), ("/dev/sda", False),
@@ -138,18 +138,18 @@ def test_ayudante_permisos(mode, ok):
 
 
 @pytest.mark.parametrize("argv", [
-    ["padlab-helper"],
-    ["padlab-helper", "hide"],
-    ["padlab-helper", "borrar", "/dev/input/event5"],
-    ["padlab-helper", "hide"] + ["/dev/input/event5"] * 40,
-    ["padlab-helper", "hide", "/etc/passwd"],
-    ["padlab-helper", "restore", "/dev/input/event5:4755"],
-    ["padlab-helper", "restore", "/dev/input/event5"],
-    ["padlab-helper", "restore", "/dev/input/event5:660\n"],
-    ["padlab-helper", "hide", "/dev/input/event5\n"],
+    ["loropad-helper"],
+    ["loropad-helper", "hide"],
+    ["loropad-helper", "borrar", "/dev/input/event5"],
+    ["loropad-helper", "hide"] + ["/dev/input/event5"] * 40,
+    ["loropad-helper", "hide", "/etc/passwd"],
+    ["loropad-helper", "restore", "/dev/input/event5:4755"],
+    ["loropad-helper", "restore", "/dev/input/event5"],
+    ["loropad-helper", "restore", "/dev/input/event5:660\n"],
+    ["loropad-helper", "hide", "/dev/input/event5\n"],
 ])
 def test_ayudante_rechaza_argumentos(argv, capsys):
     with pytest.raises(SystemExit) as exc:
         helper.main(argv)
     assert exc.value.code == 2
-    assert "padlab-helper:" in capsys.readouterr().err
+    assert "loropad-helper:" in capsys.readouterr().err

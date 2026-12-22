@@ -40,8 +40,8 @@ jobs:
 
       - name: Sintaxis y errores comunes (Python)
         run: |
-          python -m py_compile padlab.py padlab-helper tests/*.py
-          python -m pyflakes padlab.py padlab-helper tests/*.py
+          python -m py_compile loropad.py loropad-helper tests/*.py
+          python -m pyflakes loropad.py loropad-helper tests/*.py
 
       - name: Scripts de shell (bash -n y shellcheck)
         run: |
@@ -54,7 +54,7 @@ jobs:
           import glob, yaml, xml.dom.minidom
           for f in sorted(glob.glob(".github/**/*.yml", recursive=True)):
               yaml.safe_load(open(f)); print("OK", f)
-          xml.dom.minidom.parse("io.github.mbejutactico.padlab.policy"); print("OK política polkit")
+          xml.dom.minidom.parse("io.github.mbejutactico.loropad.policy"); print("OK política polkit")
           PY
 
       - name: Pruebas de funciones (pytest)
@@ -64,7 +64,7 @@ jobs:
         run: sudo "$(command -v python)" tests/helper_root.py
 
       - name: Arranque sin pantalla
-        run: tests/smoke.sh python padlab.py
+        run: tests/smoke.sh python loropad.py
 
   sistema:
     name: Python del sistema · Arch Linux
@@ -74,7 +74,7 @@ jobs:
       image: archlinux:base-20261213.0.638843@sha256:41533ff3bb032b592d715e3b9cb77853bb2135778af096eb618cec6e80eac08c
     steps:
       - name: Paquetes de la distro
-        run: pacman -Syu --noconfirm --needed pyside6 python-evdev python-pytest
+        run: pacman -Syu --noconfirm --needed pyside6 python-evdev python-pytest base-devel git
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -84,4 +84,24 @@ jobs:
         run: python -m pytest -v tests/
 
       - name: Arranque sin pantalla
-        run: tests/smoke.sh python padlab.py
+        run: tests/smoke.sh python loropad.py
+
+      - name: Paquete de Arch (el PKGBUILD de AUR, con makepkg)
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory "$PWD"
+          version="$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' loropad.py)"
+          useradd -m armador
+          mkdir -p /tmp/pkg
+          git archive --format=tar.gz --prefix="loropad-linux-$version/" -o "/tmp/pkg/loropad-linux-$version.tar.gz" HEAD
+          sum="$(sha256sum "/tmp/pkg/loropad-linux-$version.tar.gz" | cut -d' ' -f1)"
+          sed -e "s/@VERSION@/$version/" -e "s/@SHA256@/$sum/" packaging/aur/PKGBUILD.in > /tmp/pkg/PKGBUILD
+          # el código de este commit en vez del de GitHub (que se publica recién con el release)
+          sed -i "s|^source=.*|source=(\"loropad-linux-$version.tar.gz\")|" /tmp/pkg/PKGBUILD
+          chown -R armador: /tmp/pkg
+          su armador -c "cd /tmp/pkg && makepkg --nodeps --noconfirm && makepkg --printsrcinfo > .SRCINFO"
+          cat /tmp/pkg/.SRCINFO
+          pacman -U --noconfirm /tmp/pkg/loropad-*.pkg.tar.zst
+          pacman -Ql loropad
+          test "$(loropad --version)" = "LoroPad $version"
+          tests/smoke.sh loropad

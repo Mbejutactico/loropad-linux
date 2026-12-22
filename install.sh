@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Instalador de PadLab — prueba, calibración y diagnóstico de mandos para Linux.
+# Instalador de LoroPad (antes PadLab) — prueba, calibración y diagnóstico de mandos para Linux.
+# Si tenías PadLab, pasa tu configuración y tus ajustes del sistema a LoroPad y quita PadLab.
 # Uso:  bash install.sh
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
-DATA_DIR="$HOME/.local/share/padlab"
+DATA_DIR="$HOME/.local/share/loropad"
 BIN_DIR="$HOME/.local/bin"
 APP_DIR="$HOME/.local/share/applications"
 ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
@@ -14,7 +15,7 @@ aviso() { printf '\033[1;33mAVISO:\033[0m %s\n' "$*"; }
 error() { printf '\033[1;31mERROR:\033[0m %s\n' "$*" >&2; exit 1; }
 
 [[ $EUID -eq 0 ]] && error "No ejecutes el instalador con sudo; se instala para tu usuario."
-[[ -f "$REPO_DIR/padlab.py" ]] || error "No encuentro padlab.py junto a install.sh."
+[[ -f "$REPO_DIR/loropad.py" ]] || error "No encuentro loropad.py junto a install.sh."
 command -v python3 >/dev/null || [[ -x /usr/bin/python3 ]] || error "Falta python3."
 
 # Se prefiere el Python del sistema (donde el gestor de paquetes instala PySide6 y evdev), aunque haya
@@ -53,37 +54,57 @@ if ! deps_ok; then
   PYTHON="$DATA_DIR/venv/bin/python"
 fi
 
-mkdir -p "$DATA_DIR" "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
-install -m 644 "$REPO_DIR/padlab.py" "$DATA_DIR/padlab.py"
-install -m 644 "$REPO_DIR/padlab.svg" "$ICON_DIR/padlab.svg"
-install -m 644 "$REPO_DIR/padlab.svg" "$DATA_DIR/padlab.svg"
-# Ayudante y regla opcionales (solo se instalan en el sistema si lo activas en Ajustes → Contraseña)
-for f in padlab-helper io.github.mbejutactico.padlab.policy; do
-  [[ -f "$REPO_DIR/$f" ]] && install -m 644 "$REPO_DIR/$f" "$DATA_DIR/$f"
-done
-if [[ -x /usr/local/libexec/padlab-helper ]] && ! cmp -s "$REPO_DIR/padlab-helper" /usr/local/libexec/padlab-helper; then
-  aviso "El ayudante sin contraseña es de una versión anterior: actualízalo en PadLab → Ajustes → Contraseña."
+# ---- PadLab (el nombre anterior): cerrarlo para que devuelva el mando que tuviera oculto a los juegos
+OLD_DATA="$HOME/.local/share/padlab"
+if pkill -TERM -f "padlab/padlab.py" 2>/dev/null; then
+  info "Cerrando PadLab..."
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "padlab/padlab.py" >/dev/null || break; sleep 0.3; done
+  pkill -KILL -f "padlab/padlab.py" 2>/dev/null || true
 fi
 
-cat > "$BIN_DIR/padlab" <<EOF
-#!/bin/sh
-exec "$PYTHON" "$DATA_DIR/padlab.py" "\$@"
-EOF
-chmod +x "$BIN_DIR/padlab"
+mkdir -p "$DATA_DIR" "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
+install -m 644 "$REPO_DIR/loropad.py" "$DATA_DIR/loropad.py"
+install -m 644 "$REPO_DIR/zeus.jpg" "$DATA_DIR/zeus.jpg"
+install -m 644 "$REPO_DIR/loropad.svg" "$ICON_DIR/loropad.svg"
+install -m 644 "$REPO_DIR/loropad.svg" "$DATA_DIR/loropad.svg"
+# Ayudante y regla opcionales (solo se instalan en el sistema si lo activas en Ajustes → Contraseña)
+for f in loropad-helper io.github.mbejutactico.loropad.policy; do
+  [[ -f "$REPO_DIR/$f" ]] && install -m 644 "$REPO_DIR/$f" "$DATA_DIR/$f"
+done
+if [[ -x /usr/local/libexec/loropad-helper ]] && ! cmp -s "$REPO_DIR/loropad-helper" /usr/local/libexec/loropad-helper; then
+  aviso "El ayudante sin contraseña es de una versión anterior: actualízalo en LoroPad → Ajustes → Contraseña."
+fi
 
-cat > "$APP_DIR/padlab.desktop" <<EOF
+cat > "$BIN_DIR/loropad" <<EOF
+#!/bin/sh
+exec "$PYTHON" "$DATA_DIR/loropad.py" "\$@"
+EOF
+chmod +x "$BIN_DIR/loropad"
+
+cat > "$APP_DIR/loropad.desktop" <<EOF
 [Desktop Entry]
 Type=Application
-Name=PadLab
+Name=LoroPad
 GenericName=Prueba de mandos
 Comment=Probar, calibrar y diagnosticar mandos de juego
-Exec=$BIN_DIR/padlab
-Icon=padlab
+Exec=$BIN_DIR/loropad
+Icon=loropad
 Terminal=false
 Categories=Game;Utility;Settings;HardwareSettings;
 Keywords=gamepad;joystick;mando;control;controller;xbox;playstation;dualsense;nintendo;calibrar;
-StartupWMClass=padlab
+StartupWMClass=loropad
 EOF
+
+# ---- De PadLab a LoroPad: configuración (calibraciones, nombres, ajustes) y ajustes del sistema
+if [[ -d "${XDG_CONFIG_HOME:-$HOME/.config}/padlab" || -d "$OLD_DATA" || -e /usr/local/libexec/padlab-helper ]] \
+   || compgen -G "/etc/udev/hwdb.d/61-padlab-*" >/dev/null || compgen -G "/etc/udev/rules.d/61-padlab-*" >/dev/null \
+   || [[ -e /etc/modules-load.d/padlab-uinput.conf ]]; then
+  info "PadLab ahora se llama LoroPad: paso tu configuración y quito PadLab."
+  "$PYTHON" "$DATA_DIR/loropad.py" --migrar-padlab \
+    || aviso "Algunos ajustes del sistema de PadLab quedaron; LoroPad te lo vuelve a ofrecer al abrirlo."
+  rm -f "$BIN_DIR/padlab" "$APP_DIR/padlab.desktop" "$ICON_DIR/padlab.svg"
+  rm -rf "$OLD_DATA"
+fi
 
 update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
 command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true
@@ -91,7 +112,7 @@ command -v kbuildsycoca5 >/dev/null && kbuildsycoca5 >/dev/null 2>&1 || true
 command -v pkexec >/dev/null || aviso "Falta pkexec (polkit): podrás probar mandos, pero no guardar cambios permanentes."
 
 echo
-info "Listo. Busca \"PadLab\" en el menú de aplicaciones, o ejecuta: padlab"
+info "Listo. Busca \"LoroPad\" en el menú de aplicaciones, o ejecuta: loropad"
 case ":$PATH:" in
   *":$BIN_DIR:"*) ;;
   *) aviso "$BIN_DIR no está en tu PATH (bash/zsh: export PATH=\"\$HOME/.local/bin:\$PATH\" · fish: fish_add_path ~/.local/bin)" ;;

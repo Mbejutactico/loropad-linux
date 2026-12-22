@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Desinstalador de PadLab.
+# Desinstalador de LoroPad.
 set -uo pipefail
 
 info() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
@@ -15,12 +15,12 @@ as_root() {
   fi
 }
 
-CONF="${XDG_CONFIG_HOME:-$HOME/.config}/padlab"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/loropad"
 
-# Cerrar PadLab de forma ordenada (suelta el mando virtual) y esperar a que termine
-if pkill -TERM -f "padlab/padlab.py" 2>/dev/null; then
-  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "padlab/padlab.py" >/dev/null || break; sleep 0.3; done
-  pkill -KILL -f "padlab/padlab.py" 2>/dev/null
+# Cerrar LoroPad de forma ordenada (suelta el mando virtual) y esperar a que termine
+if pkill -TERM -f "loropad/loropad.py" 2>/dev/null; then
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -f "loropad/loropad.py" >/dev/null || break; sleep 0.3; done
+  pkill -KILL -f "loropad/loropad.py" 2>/dev/null
 fi
 
 # Si quedó algún mando oculto a los juegos, devolverle sus permisos originales
@@ -34,15 +34,15 @@ if [[ -s "$CONF/hidden.list" ]]; then
     [[ -e "$dev" && $(stat -c %a "$dev") == 600 ]] || continue
     CMDS+=("$mode" "$dev"); SYSS+=("$sysp")
   done < "$CONF/hidden.list"
-  if [[ ${#SYSS[@]} -gt 0 && -x /usr/local/libexec/padlab-helper ]] && command -v pkexec >/dev/null; then
+  if [[ ${#SYSS[@]} -gt 0 && -x /usr/local/libexec/loropad-helper ]] && command -v pkexec >/dev/null; then
     # Con la opción sin contraseña instalada, el ayudante lo hace sin pedirla
     ITEMS=()
     for ((i = 0; i < ${#CMDS[@]}; i += 2)); do ITEMS+=("${CMDS[i+1]}:${CMDS[i]}"); done
-    info "Volviendo a mostrar a los juegos el mando que PadLab tenía oculto..."
-    pkexec /usr/local/libexec/padlab-helper restore "${ITEMS[@]}" && SYSS=()
+    info "Volviendo a mostrar a los juegos el mando que LoroPad tenía oculto..."
+    pkexec /usr/local/libexec/loropad-helper restore "${ITEMS[@]}" && SYSS=()
   fi
   if [[ ${#SYSS[@]} -gt 0 ]]; then
-    info "Volviendo a mostrar a los juegos el mando que PadLab tenía oculto (pide tu contraseña)..."
+    info "Volviendo a mostrar a los juegos el mando que LoroPad tenía oculto (pide tu contraseña)..."
     # Un solo pedido de contraseña para todo
     SCRIPT=""
     for ((i = 0; i < ${#CMDS[@]}; i += 2)); do SCRIPT+="chmod ${CMDS[i]} $(printf %q "${CMDS[i+1]}"); "; done
@@ -54,26 +54,34 @@ if [[ -s "$CONF/hidden.list" ]]; then
   fi
 fi
 
-rm -f  "$HOME/.local/bin/padlab"
-rm -f  "$HOME/.local/share/applications/padlab.desktop"
-rm -f  "$HOME/.local/share/icons/hicolor/scalable/apps/padlab.svg"
-rm -rf "$HOME/.local/share/padlab"
+rm -f  "$HOME/.local/bin/loropad"
+rm -f  "$HOME/.local/share/applications/loropad.desktop"
+rm -f  "$HOME/.local/share/icons/hicolor/scalable/apps/loropad.svg"
+rm -rf "$HOME/.local/share/loropad"
 rm -rf "$CONF"
-rm -f  "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/padlab.desktop"
+rm -f  "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/loropad.desktop"
+# restos de PadLab (el nombre anterior)
+rm -f  "$HOME/.local/bin/padlab" "$HOME/.local/share/applications/padlab.desktop" \
+       "$HOME/.local/share/icons/hicolor/scalable/apps/padlab.svg" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/padlab.desktop"
+rm -rf "$HOME/.local/share/padlab" "${XDG_CONFIG_HOME:-$HOME/.config}/padlab"
 update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
 command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1
-info "PadLab desinstalado."
+info "LoroPad desinstalado."
 
 # Cambios del sistema hechos desde la app (calibraciones guardadas y dispositivos ocultados)
 shopt -s nullglob
-SYS=(/etc/udev/hwdb.d/61-padlab-calibration.hwdb /etc/udev/rules.d/61-padlab-hide-*.rules
+SYS=(/etc/udev/hwdb.d/61-loropad-calibration.hwdb /etc/udev/rules.d/61-loropad-hide-*.rules
+     /etc/udev/rules.d/61-loropad-uinput.rules /etc/modules-load.d/loropad-uinput.conf
+     /usr/local/libexec/loropad-helper /usr/share/polkit-1/actions/io.github.mbejutactico.loropad.policy
+     # los de PadLab (el nombre anterior), si quedaron
+     /etc/udev/hwdb.d/61-padlab-calibration.hwdb /etc/udev/rules.d/61-padlab-hide-*.rules
      /etc/udev/rules.d/61-padlab-uinput.rules /etc/modules-load.d/padlab-uinput.conf
      /usr/local/libexec/padlab-helper /usr/share/polkit-1/actions/io.github.mbejutactico.padlab.policy)
 EXIST=()
 for f in "${SYS[@]}"; do [[ -e "$f" ]] && EXIST+=("$f"); done
 if [[ ${#EXIST[@]} -gt 0 ]]; then
   echo
-  echo "PadLab dejó estos ajustes del sistema (calibraciones, dispositivos ocultados, permiso de mandos virtuales,"
+  echo "LoroPad dejó estos ajustes del sistema (calibraciones, dispositivos ocultados, permiso de mandos virtuales,"
   echo "ayudante sin contraseña):"
   printf '   %s\n' "${EXIST[@]}"
   read -rp "¿Quitarlos también? Los mandos volverán a sus valores de fábrica [s/N]: " r

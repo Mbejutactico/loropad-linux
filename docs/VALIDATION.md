@@ -14,10 +14,10 @@ La memoria es la típica de una app con PySide6 / Qt 6: casi todo son las biblio
 ## Cómo medir
 
 ```bash
-pid=$(pgrep -f padlab.py | head -1)        # con el AppImage: pgrep -f PadLab
+pid=$(pgrep -f loropad.py | head -1)        # con el AppImage: pgrep -f LoroPad
 grep -E 'VmRSS' /proc/$pid/status
 grep -E '^Pss:' /proc/$pid/smaps_rollup
-top -b -d 1 -n 30 -p $pid | awk '/padlab|python/ {print $9}'   # % de CPU, 30 segundos
+top -b -d 1 -n 30 -p $pid | awk '/loropad|python/ {print $9}'   # % de CPU, 30 segundos
 ```
 
 Para comprobar fugas, medir RSS al abrir, navegar unos minutos por las pestañas con el mando en uso y medir de nuevo. Debería estabilizarse.

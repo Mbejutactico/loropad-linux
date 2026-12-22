@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """
-PadLab — probar, calibrar y diagnosticar mandos de juego en Linux.
+LoroPad (antes PadLab) — probar, calibrar y diagnosticar mandos de juego en Linux.
 Mandos genéricos, PlayStation, Xbox, Nintendo y cualquier otro que el kernel vea.
+Se llama así por Zeus, el loro de la casa.
 
 Proyecto no oficial: no está afiliado a Sony, Microsoft ni Nintendo.
 """
 import glob
+import html
 import json
 import math
 import os
@@ -30,42 +32,58 @@ except ImportError:  # pragma: no cover
     sys.exit(1)
 
 from PySide6.QtCore import (QEventLoop, QLibraryInfo, QLocale, QPointF, QProcess, QRectF, QSettings, QSocketNotifier, Qt,
-                            QTimer, QTranslator)
-from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QImage, QLinearGradient, QPainter, QPainterPath,
-                           QPalette, QPen, QPixmap, QRadialGradient)
+                            QTimer, QTranslator, QUrl, Signal)
+from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter,
+                           QPainterPath, QPalette, QPen, QPixmap, QRadialGradient)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
-    QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QMainWindow, QMenu, QMessageBox,
+    QGroupBox, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
     QPushButton, QScrollArea, QSizePolicy, QSpinBox, QStackedWidget, QTableWidget,
     QSystemTrayIcon, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 
-APP_NAME = "PadLab"
-APP_VERSION = "0.2.6"
-APP_URL = "https://github.com/Mbejutactico/padlab-linux"
-CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "padlab")
+APP_NAME = "LoroPad"
+APP_VERSION = "0.3.0"
+APP_URL = "https://github.com/Mbejutactico/loropad-linux"
+CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "loropad")
 CALIB_FILE = os.path.join(CONF_DIR, "calibration.json")
 MAPPINGS_FILE = os.path.join(CONF_DIR, "mappings.json")
+PROFILES_FILE = os.path.join(CONF_DIR, "profiles.json")
 HIDDEN_FILE = os.path.join(CONF_DIR, "hidden.list")
-# Opción "sin contraseña": ayudante restringido + regla de polkit (ver padlab-helper)
-HELPER_PATH = "/usr/local/libexec/padlab-helper"
-POLICY_PATH = "/usr/share/polkit-1/actions/io.github.mbejutactico.padlab.policy"
+# Opción "sin contraseña": ayudante restringido + regla de polkit (ver loropad-helper)
+HELPER_PATH = "/usr/local/libexec/loropad-helper"
+POLICY_PATH = "/usr/share/polkit-1/actions/io.github.mbejutactico.loropad.policy"
 HERE = os.path.dirname(os.path.abspath(__file__))
-# Si PadLab corre desde un AppImage, esta es la ruta del archivo .AppImage (la carpeta interna es temporal)
+# Si LoroPad corre desde un AppImage, esta es la ruta del archivo .AppImage (la carpeta interna es temporal)
 APPIMAGE = os.environ.get("APPIMAGE") if os.path.isfile(os.environ.get("APPIMAGE", "")) else None
 
 
 def relaunch_command():
-    """(programa, argumentos) para volver a abrir PadLab: el .AppImage, el lanzador instalado o el script."""
+    """(programa, argumentos) para volver a abrir LoroPad: el .AppImage, el lanzador instalado o el script."""
     if APPIMAGE:
         return APPIMAGE, []
     return sys.executable, [os.path.abspath(__file__)]   # mandos ocultados que hay que volver a mostrar
-HWDB_FILE = "/etc/udev/hwdb.d/61-padlab-calibration.hwdb"
-HIDE_RULE_FMT = "/etc/udev/rules.d/61-padlab-hide-{}.rules"
+HWDB_FILE = "/etc/udev/hwdb.d/61-loropad-calibration.hwdb"
+HIDE_RULE_FMT = "/etc/udev/rules.d/61-loropad-hide-{}.rules"
 AUTOSTART_FILE = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")),
-                              "autostart", "padlab.desktop")
-SERVER_NAME = f"padlab-{os.getuid()}"
+                              "autostart", "loropad.desktop")
+SERVER_NAME = f"loropad-{os.getuid()}"
+ISSUES_URL = APP_URL + "/issues/new"
+RELEASES_URL = APP_URL + "/releases/latest"
+RELEASES_API = "https://api.github.com/repos/Mbejutactico/loropad-linux/releases/latest"
+ZEUS_IMAGE = os.path.join(HERE, "zeus.jpg")
+
+# Hasta la 0.2.6 se llamaba PadLab: lo que quedó con el nombre viejo se pasa a LoroPad
+_XDG_CONFIG = os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config"))
+LEGACY_CONF_DIR = os.path.join(_XDG_CONFIG, "padlab")
+LEGACY_AUTOSTART = os.path.join(_XDG_CONFIG, "autostart", "padlab.desktop")
+LEGACY_HELPER = "/usr/local/libexec/padlab-helper"
+LEGACY_POLICY = "/usr/share/polkit-1/actions/io.github.mbejutactico.padlab.policy"
+LEGACY_HWDB = "/etc/udev/hwdb.d/61-padlab-calibration.hwdb"
+LEGACY_UINPUT_RULE = "/etc/udev/rules.d/61-padlab-uinput.rules"
+LEGACY_UINPUT_MODULE = "/etc/modules-load.d/padlab-uinput.conf"
+LEGACY_HIDE_GLOB = "/etc/udev/rules.d/61-padlab-hide-*.rules"
 
 # ----------------------------------------------------------------------------------
 #  Datos de referencia
@@ -244,10 +262,10 @@ EN = {
     "Xbox virtual": "Virtual Xbox",
     "Convierte tu mando en un <b>mando de Xbox 360 virtual</b>, igual que hace Steam Input pero sin Steam. Los juegos "
     "fuera de Steam, <b>Wine/Proton, Lutris, Heroic, Bottles y emuladores</b> lo ven como un mando de Xbox estándar. "
-    "La calibración y la zona muerta de PadLab se aplican, y la vibración de los juegos se reenvía a tu mando.":
+    "La calibración y la zona muerta de LoroPad se aplican, y la vibración de los juegos se reenvía a tu mando.":
         "Turns your controller into a <b>virtual Xbox 360 controller</b>, just like Steam Input but without Steam. "
         "Games outside Steam, <b>Wine/Proton, Lutris, Heroic, Bottles and emulators</b> see it as a standard Xbox "
-        "controller. PadLab's calibration and dead zone are applied, and game rumble is forwarded to your controller.",
+        "controller. LoroPad's calibration and dead zone are applied, and game rumble is forwarded to your controller.",
     "⚠ Tu sistema todavía no permite crear mandos virtuales (falta acceso a <i>/dev/uinput</i>).":
         "⚠ Your system doesn't allow virtual controllers yet (no access to <i>/dev/uinput</i>).",
     "Permitir (pide tu contraseña)…": "Allow (asks for your password)…",
@@ -257,15 +275,15 @@ EN = {
     "Activar automáticamente cada vez que se conecte este mando": "Turn on automatically whenever this controller connects",
     "Asignar botones…": "Map buttons…", "Restablecer asignación": "Reset mapping",
     "Volver a mostrar el mando real…": "Show the real controller again…",
-    "⚠ Tu mando es genérico (modo D-input): usa <b>Asignar botones…</b> antes de activar, para decirle a PadLab qué "
+    "⚠ Tu mando es genérico (modo D-input): usa <b>Asignar botones…</b> antes de activar, para decirle a LoroPad qué "
     "botón es cada uno.":
-        "⚠ Your controller is generic (D-input mode): use <b>Map buttons…</b> before turning it on, to tell PadLab "
+        "⚠ Your controller is generic (D-input mode): use <b>Map buttons…</b> before turning it on, to tell LoroPad "
         "which button is which.",
     "Botón del mando Xbox virtual": "Virtual Xbox controller button", "Botón de tu mando": "Your controller's button",
-    "PadLab sigue funcionando en segundo plano aunque cierres la ventana (ícono junto al reloj). Si usas Steam al mismo "
+    "LoroPad sigue funcionando en segundo plano aunque cierres la ventana (ícono junto al reloj). Si usas Steam al mismo "
     "tiempo, desactiva Steam Input para este mando para no tener controles duplicados. Los sensores de movimiento "
     "(giroscopio) no se copian al mando virtual.":
-        "PadLab keeps running in the background even if you close the window (icon next to the clock). If you use "
+        "LoroPad keeps running in the background even if you close the window (icon next to the clock). If you use "
         "Steam at the same time, disable Steam Input for this controller to avoid duplicated controls. Motion sensors "
         "(gyro) are not copied to the virtual controller.",
     "🟢 <b>Mando Xbox virtual activo</b> — los juegos ven un mando de Xbox 360":
@@ -275,9 +293,9 @@ EN = {
     " · ⚠ el mando real sigue oculto": " · ⚠ the real controller is still hidden",
     "Desactivar mando Xbox virtual": "Turn off virtual Xbox controller",
     "Activar mando Xbox virtual": "Turn on virtual Xbox controller",
-    "Tu mando ya funciona en modo Xbox (X-input); el virtual solo hace falta si quieres usar la calibración de PadLab "
+    "Tu mando ya funciona en modo Xbox (X-input); el virtual solo hace falta si quieres usar la calibración de LoroPad "
     "o algún juego no lo detecta.":
-        "Your controller already works in Xbox mode (X-input); you only need the virtual one to use PadLab's "
+        "Your controller already works in Xbox mode (X-input); you only need the virtual one to use LoroPad's "
         "calibration or if a game doesn't detect it.",
     "Gatillo analógico": "Analog trigger", "— sin asignar —": "— unassigned —",
     "Mando virtual desactivado.\n\nEl mando real sigue oculto a los juegos: usa «Volver a mostrar el mando real» o "
@@ -352,7 +370,7 @@ EN = {
         "keyboards, mice) register as joysticks, and games take them as “controller 1” instead of yours.",
     "Dispositivo": "Device", "Nodo": "Node", "Estado": "Status", "Lectura": "Readable",
     "Actualizar": "Refresh", "Ocultar a los juegos el dispositivo seleccionado…": "Hide the selected device from games…",
-    "🎮 Mando Xbox virtual de PadLab (lo que ven los juegos)": "🎮 PadLab virtual Xbox controller (what games see)",
+    "🎮 Mando Xbox virtual de LoroPad (lo que ven los juegos)": "🎮 LoroPad virtual Xbox controller (what games see)",
     "🔒 Mando real oculto a los juegos (se usa el virtual)": "🔒 Real controller hidden from games (the virtual one is used)",
     "⚠ Se hace pasar por mando (los juegos pueden confundirse)": "⚠ Pretends to be a controller (games may get confused)",
     "✔ Oculto a los juegos (por una regla del sistema)": "✔ Hidden from games (by a system rule)",
@@ -367,7 +385,7 @@ EN = {
     "Listo. Si algún juego ya estaba abierto, reinícialo.": "Done. If a game was already open, restart it.",
     "No se pudo crear la regla:": "Could not create the rule:",
     # --- bandeja, ajustes
-    "Abrir PadLab": "Open PadLab", "Salir de PadLab": "Quit PadLab",
+    "Abrir LoroPad": "Open LoroPad", "Salir de LoroPad": "Quit LoroPad",
     "Mando Xbox virtual: conecta un mando": "Virtual Xbox controller: connect a controller",
     "{n} mando(s) conectado(s)": "{n} controller(s) connected", "sin mandos conectados": "no controllers connected",
     "Xbox virtual activo": "virtual Xbox on", "Mando conectado": "Controller connected",
@@ -398,9 +416,9 @@ EN = {
         "Installs a helper that can <b>only</b> hide or show <b>game controllers</b> (never keyboards, mice or "
         "other files) and lets whoever is sitting at the PC use it without a password. It asks for your password "
         "once to install it; unchecking removes it.",
-    "Actualizar el ayudante a esta versión de PadLab": "Update the helper to this PadLab version",
-    "Falta padlab-helper junto a PadLab: reinstala con install.sh.":
-        "padlab-helper is missing next to PadLab: reinstall with install.sh.",
+    "Actualizar el ayudante a esta versión de LoroPad": "Update the helper to this LoroPad version",
+    "Falta loropad-helper junto a LoroPad: reinstala con install.sh.":
+        "loropad-helper is missing next to LoroPad: reinstall with install.sh.",
     "Listo: el mando se ocultará y se mostrará sin pedir la contraseña.":
         "Done: the controller will be hidden and shown without asking for the password.",
     "No se pudo cambiar la opción:": "The option could not be changed:",
@@ -427,12 +445,12 @@ EN = {
         "<b>L + R + A + ← (D-pad left)</b> for 2 seconds until it vibrates once. It's best to do it before "
         "calibrating here, and the manufacturer asks for it after every firmware update.",
     "ℹ Este mando envía los botones en un orden distinto al habitual (pasa con algunos mandos por "
-    "Bluetooth). PadLab aplicó la distribución conocida; si algún botón no coincide en la prueba o "
+    "Bluetooth). LoroPad aplicó la distribución conocida; si algún botón no coincide en la prueba o "
     "en el mando virtual, usa <b>Asignar botones</b>.":
         "ℹ This controller sends its buttons in an unusual order (some controllers do this over Bluetooth). "
-        "PadLab applied the known layout; if any button doesn't match in the test or in the virtual "
+        "LoroPad applied the known layout; if any button doesn't match in the test or in the virtual "
         "controller, use <b>Map buttons</b>.",
-    "PadLab sigue en segundo plano": "PadLab is still running in the background",
+    "LoroPad sigue en segundo plano": "LoroPad is still running in the background",
     "Haz clic en el ícono junto al reloj para abrirlo, o clic derecho → Salir.":
         "Click the icon next to the clock to open it, or right-click → Quit.",
     "Ajustes": "Settings", "Idioma": "Language", "Tema": "Theme",
@@ -441,21 +459,136 @@ EN = {
     "Segundo plano": "Background",
     "Al cerrar la ventana, seguir funcionando en segundo plano (ícono junto al reloj)":
         "When closing the window, keep running in the background (icon next to the clock)",
-    "Iniciar PadLab al encender la PC (directo en segundo plano)": "Start PadLab when the computer starts (in the background)",
-    "Mostrar avisos (mando conectado, mando virtual activado)":
-        "Show notifications (controller connected, virtual controller turned on)",
-    "⚠ Tu escritorio no tiene bandeja del sistema: al cerrar la ventana, PadLab se cerrará.":
-        "⚠ Your desktop has no system tray: closing the window will quit PadLab.",
-    "El idioma cambia al reiniciar PadLab. ¿Reiniciar ahora?": "The language changes when PadLab restarts. Restart now?",
+    "Iniciar LoroPad al encender la PC (directo en segundo plano)": "Start LoroPad when the computer starts (in the background)",
+    "Mostrar avisos (mando virtual, perfiles de juego, batería baja, Steam Input)":
+        "Show notifications (virtual controller, game profiles, low battery, Steam Input)",
+    "Mostrar la batería del mando en el ícono junto al reloj": "Show the controller battery on the tray icon",
+    "Una barrita debajo del ícono: verde, amarilla o roja según la carga. Solo aparece si el mando informa su batería.":
+        "A small bar under the icon: green, yellow or red depending on the charge. It only appears if the "
+        "controller reports its battery.",
+    # --- batería
+    "Batería del mando: {x}": "Controller battery: {x}",
+    "Batería baja": "Low battery",
+    "sin cargar": "not charging",
+    # --- perfiles por juego
+    "Steam (AppId {n})": "Steam (AppId {n})",
+    "Guardar para un juego…": "Save for a game…",
+    "Crea un perfil: estos valores se usan solo mientras ese juego está abierto.":
+        "Creates a profile: these values are used only while that game is open.",
+    "Guarda una <b>calibración y zona muerta distinta para cada juego</b>. LoroPad la aplica sola cuando "
+    "abres el juego y vuelve a la tuya cuando lo cierras. Detecta los juegos de <b>Steam</b> (por su "
+    "AppId), <b>Wine/Proton, Lutris, Heroic, Bottles</b> y juegos nativos (por el nombre del ejecutable).":
+        "Save a <b>different calibration and dead zone for each game</b>. LoroPad applies it by itself when you "
+        "open the game and goes back to yours when you close it. It detects <b>Steam</b> games (by their AppId), "
+        "<b>Wine/Proton, Lutris, Heroic, Bottles</b> and native games (by the executable name).",
+    "Aplicar los perfiles automáticamente al abrir un juego": "Apply profiles automatically when a game opens",
+    "Nuevo con la calibración actual…": "New with the current calibration…",
+    "Usa el recorrido y la zona muerta de la pestaña Calibración para el mando elegido.":
+        "Uses the range and dead zone from the Calibration tab for the selected controller.",
+    "Poner la calibración actual de este mando": "Use this controller's current calibration",
+    "Cambiar nombre o juego…": "Change name or game…",
+    "Quitar": "Remove",
+    "Ajusta el recorrido y la zona muerta en la pestaña <b>Calibración</b> (no hace falta guardarla permanente) "
+    "y pulsa <b>Guardar para un juego…</b> allí. Un perfil puede tener un ajuste distinto para cada mando. Con el "
+    "mando Xbox virtual activo, el perfil también se aplica a lo que ven los juegos.":
+        "Adjust the range and dead zone in the <b>Calibration</b> tab (no need to save it permanently) and press "
+        "<b>Save for a game…</b> there. A profile can have a different setting for each controller. With the virtual "
+        "Xbox controller on, the profile also applies to what games see.",
+    "Perfiles": "Profiles",
+    "eldenring.exe, hl2_linux o el AppId de Steam": "eldenring.exe, hl2_linux or the Steam AppId",
+    "Por ejemplo: Elden Ring": "For example: Elden Ring",
+    "Elige un juego abierto o escribe el nombre del ejecutable. Para un juego de Steam también sirve su AppId "
+    "(el número que aparece en la dirección de su página en la tienda).":
+        "Pick an open game or type the executable name. For a Steam game its AppId also works (the number in "
+        "the address of its store page).",
+    "Guardar": "Save",
+    "Guardar calibración para un juego": "Save calibration for a game",
+    "Cambiar perfil": "Change profile",
+    "Perfil «{x}» aplicado": "Profile “{x}” applied",
+    "🎯 Perfil: {x}": "🎯 Profile: {x}",
+    "Juego": "Game",
+    "Se detecta por": "Detected by",
+    "Mandos y zona muerta": "Controllers and dead zone",
+    "— sin mandos —": "— no controllers —",
+    "✔ Guardado en el perfil «{x}».": "✔ Saved in profile “{x}”.",
+    "Ese juego ya tiene el perfil «{x}».": "That game already has the profile “{x}”.",
+    "¿Quitar el perfil «{x}»?": "Remove the profile “{x}”?",
+    "🎯 <b>Perfil activo: {x}</b>": "🎯 <b>Active profile: {x}</b>",
+    "⏸ Perfiles en pausa: no se aplican al abrir juegos.": "⏸ Profiles paused: they are not applied when games open.",
+    "⚪ Ningún perfil activo (no hay un juego con perfil abierto).":
+        "⚪ No active profile (no game with a profile is open).",
+    "🎯 Ahora se está usando el perfil «{x}» del juego abierto. «Aplicar ahora» lo reemplaza por los valores de "
+    "abajo hasta que cierres el juego.":
+        "🎯 The profile “{x}” of the open game is in use now. “Apply now” replaces it with the values below until "
+        "you close the game.",
+    "Elige o escribe el juego.": "Pick or type the game.",
+    "No se pudieron guardar los perfiles:": "Could not save the profiles:",
+    "ningún mando conectado tiene ajuste en este perfil": "no connected controller has a setting in this profile",
+    "izq.": "left",
+    "der.": "right",
+    # --- Steam Input
+    "⚠ Steam Input choca con el mando virtual": "⚠ Steam Input clashes with the virtual controller",
+    "Steam Input choca con el mando virtual": "Steam Input clashes with the virtual controller",
+    "El juego puede recibir cada botón dos veces. Desactiva Steam Input para ese juego (más detalles en la "
+    "pestaña Xbox virtual).":
+        "The game may get every button twice. Disable Steam Input for that game (more details in the Virtual "
+        "Xbox tab).",
+    "⚠ <b>Steam Input está activo</b> y creó su propio mando ({x}) mientras el mando Xbox virtual de LoroPad "
+    "está encendido: el juego puede ver dos mandos o recibir cada botón dos veces.":
+        "⚠ <b>Steam Input is active</b> and created its own controller ({x}) while LoroPad's virtual Xbox "
+        "controller is on: the game may see two controllers or get every button twice.",
+    "<b>Cómo arreglarlo:</b> en Steam, clic derecho en el juego → <i>Propiedades</i> → <i>Mando</i> → "
+    "<i>Desactivar Steam Input</i>. O apaga el mando virtual de LoroPad si prefieres que lo maneje Steam.":
+        "<b>How to fix it:</b> in Steam, right-click the game → <i>Properties</i> → <i>Controller</i> → "
+        "<i>Disable Steam Input</i>. Or turn off LoroPad's virtual controller if you prefer Steam to handle it.",
+    "Steam también lee tu mando real directamente ({x}): marca «Ocultar el mando real a los juegos» para que no "
+    "lo vea.":
+        "Steam also reads your real controller directly ({x}): tick “Hide the real controller from games” so it "
+        "can't see it.",
+    "🎮 Mando virtual de Steam Input": "🎮 Steam Input virtual controller",
+    "⚠ Tu escritorio no tiene bandeja del sistema: al cerrar la ventana, LoroPad se cerrará.":
+        "⚠ Your desktop has no system tray: closing the window will quit LoroPad.",
+    "El idioma cambia al reiniciar LoroPad. ¿Reiniciar ahora?": "The language changes when LoroPad restarts. Restart now?",
     "Se desactivará el mando Xbox virtual durante el reinicio.": "The virtual Xbox controller will be turned off during the restart.",
     "Probar, calibrar y diagnosticar mandos de juego en Linux.": "Test, calibrate and troubleshoot game controllers on Linux.",
     "Proyecto no oficial: no está afiliado a Sony, Microsoft ni Nintendo.":
         "Unofficial project: not affiliated with Sony, Microsoft or Nintendo.",
     "Prueba y calibración de mandos (segundo plano)": "Controller testing and calibration (background)",
-    "Si PadLab lo ocultó para el mando virtual, desconéctalo y vuelve a conectarlo.":
-        "If PadLab hid it for the virtual controller, unplug it and plug it back in.",
+    "Si LoroPad lo ocultó para el mando virtual, desconéctalo y vuelve a conectarlo.":
+        "If LoroPad hid it for the virtual controller, unplug it and plug it back in.",
     "Acabado:": "Finish:", "Relieve": "Raised", "Plano": "Flat", "Plano técnico": "Blueprint", "Retro": "Retro",
     "Translúcido": "Translucent",
+    # --- 0.3.0: LoroPad (antes PadLab), Zeus, versiones nuevas y reportes
+    "antes PadLab": "formerly PadLab",
+    "Actualizaciones y ayuda": "Updates and help",
+    "Avisarme cuando haya una versión nueva (consulta GitHub una vez al día)":
+        "Tell me when there's a new version (checks GitHub once a day)",
+    "Buscar ahora": "Check now", "Buscando…": "Checking…",
+    "Reportar un problema…": "Report a problem…",
+    "Abre GitHub con tu versión de LoroPad, tu sistema y el mando elegido ya completados.":
+        "Opens GitHub with your LoroPad version, your system and the selected controller already filled in.",
+    "Hay una versión nueva: <b>{v}</b> · <a href='{url}'>ver novedades y descargar</a>":
+        "A new version is available: <b>{v}</b> · <a href='{url}'>see what's new and download</a>",
+    "LoroPad {v} disponible": "LoroPad {v} is available",
+    "Mira las novedades en Ajustes.": "See what's new in Settings.",
+    "Tienes la última versión ({v}).": "You have the latest version ({v}).",
+    "No pude consultar GitHub (¿sin internet?).": "Couldn't reach GitHub (no internet?).",
+    "PadLab ahora se llama <b>LoroPad</b> 🦜<br><br>Quedaron ajustes del sistema con el nombre viejo: "
+    "tus calibraciones guardadas, los dispositivos ocultados, el permiso para el mando virtual o la opción "
+    "sin contraseña.<br><br>¿Pasarlos a LoroPad? Se mantienen igual y se borran los de PadLab. "
+    "Pide tu contraseña una vez.":
+        "PadLab is now called <b>LoroPad</b> 🦜<br><br>Some system settings still use the old name: your saved "
+        "calibrations, hidden devices, the virtual controller permission or the password-free option.<br><br>"
+        "Move them to LoroPad? They stay the same and PadLab's copies are removed. Asks for your password once.",
+    "Pasar a LoroPad": "Move to LoroPad", "Ahora no": "Not now", "No volver a preguntar": "Don't ask again",
+    "Listo: los ajustes de PadLab ahora son de LoroPad.": "Done: PadLab's settings now belong to LoroPad.",
+    "No se pudieron pasar:": "Couldn't move them:",
+    "¡Encontraste a Zeus!": "You found Zeus!",
+    "¡Hola, hola! Soy <b>Zeus</b> 🦜, el loro de la casa y el que le da nombre a LoroPad."
+    "<br><br>↑ ↑ ↓ ↓ ← → ← → B A… ¡yo también me lo sé!":
+        "Hello, hello! I'm <b>Zeus</b> 🦜, the family parrot and the one LoroPad is named after."
+        "<br><br>↑ ↑ ↓ ↓ ← → ← → B A… I know it too!",
+    "¡Hola, Zeus!": "Hi, Zeus!",
 }
 
 
@@ -482,12 +615,16 @@ def sys_bits(event_name, kind):
     path = (f"/sys/class/input/{event_name}/device/properties" if kind == "props"
             else f"/sys/class/input/{event_name}/device/capabilities/{kind}")
     try:
-        words = open(path).read().split()
+        with open(path, encoding="ascii", errors="replace") as fh:
+            words = fh.read().split()
     except OSError:
         return 0
     val = 0
-    for w in words:
-        val = (val << LONG_BITS) | int(w, 16)
+    try:
+        for w in words:
+            val = (val << LONG_BITS) | int(w, 16)
+    except ValueError:
+        return 0
     return val
 
 
@@ -496,8 +633,11 @@ def has_bit(mask, bit):
 
 
 def sys_read(path, default=""):
+    """Lee un archivo de /sys. Algunos mandos baratos traen nombres con bytes que no son UTF-8: se
+    reemplazan en vez de cortar el escaneo de mandos."""
     try:
-        return open(path).read().strip()
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip()
     except OSError:
         return default
 
@@ -505,7 +645,8 @@ def sys_read(path, default=""):
 def udev_props(dev_path):
     try:
         rdev = os.stat(dev_path).st_rdev
-        data = open(f"/run/udev/data/c{os.major(rdev)}:{os.minor(rdev)}").read()
+        with open(f"/run/udev/data/c{os.major(rdev)}:{os.minor(rdev)}", encoding="utf-8", errors="replace") as fh:
+            data = fh.read()
     except OSError:
         return {}
     props = {}
@@ -540,7 +681,7 @@ def describe_node(dev_path):
         readable=os.access(dev_path, os.R_OK),
         vendor=sys_read(f"/sys/class/input/{ev}/device/id/vendor"),
         product=sys_read(f"/sys/class/input/{ev}/device/id/product"),
-        is_virtual=sys_read(f"/sys/class/input/{ev}/device/phys") == "padlab-virtual",
+        is_virtual=sys_read(f"/sys/class/input/{ev}/device/phys") == "loropad-virtual",
     )
 
 
@@ -555,17 +696,281 @@ def sys_driver(event_name):
     return os.path.basename(p) if os.path.exists(p) else "—"
 
 
-def battery_info(event_name):
-    base = os.path.realpath(f"/sys/class/input/{event_name}/device")
+BATTERY_LEVELS = {"critical": 5, "low": 15, "normal": 55, "high": 85, "full": 100}   # capacity_level aproximado
+BATTERY_LOW = 15            # % para el aviso de batería baja
+BATTERY_STATUS = {"Charging": "cargando", "Discharging": "descargando", "Full": "llena",
+                  "Not charging": "sin cargar"}
+
+
+def battery_level(event_name, sys_root="/sys"):
+    """Batería del mando según el kernel: {'percent': int o None, 'approx': bool, 'status': str} o None.
+    Algunos drivers solo dan un nivel aproximado (capacity_level) en vez del porcentaje."""
+    base = os.path.realpath(f"{sys_root}/class/input/{event_name}/device")
     for _ in range(4):
-        for ps in glob.glob(os.path.join(base, "power_supply", "*")):
+        for ps in sorted(glob.glob(os.path.join(base, "power_supply", "*"))):
             cap = sys_read(os.path.join(ps, "capacity"))
+            level = sys_read(os.path.join(ps, "capacity_level")).lower()
             status = sys_read(os.path.join(ps, "status"))
-            if cap or status:
-                estados = {"Charging": "cargando", "Discharging": "descargando", "Full": "llena"}
-                return f"{cap or '?'} %" + (f" ({T(estados.get(status, status.lower()))})" if status else "")
+            if not (cap or status or level in BATTERY_LEVELS):
+                continue
+            percent, approx = None, False
+            if cap.isdigit():
+                percent = max(0, min(100, int(cap)))
+            elif level in BATTERY_LEVELS:
+                percent, approx = BATTERY_LEVELS[level], True
+            return {"percent": percent, "approx": approx, "status": status}
+        if base in ("/", sys_root):
+            break
         base = os.path.dirname(base)
-    return T("No informada por el mando")
+    return None
+
+
+def battery_text(info):
+    """«85 % (cargando)»; «≈ 15 %» si el driver solo da un nivel aproximado."""
+    if not info:
+        return T("No informada por el mando")
+    pct = info["percent"]
+    text = ("≈ " if info["approx"] else "") + (f"{pct} %" if pct is not None else "? %")
+    status = info["status"]
+    if status:
+        text += f" ({T(BATTERY_STATUS.get(status, status.lower()))})"
+    return text
+
+
+def battery_info(event_name):
+    return battery_text(battery_level(event_name))
+
+
+def battery_is_low(info):
+    return bool(info) and info["percent"] is not None and info["percent"] <= BATTERY_LOW \
+        and info["status"] not in ("Charging", "Full")
+
+
+# ---------------------------------------------------------------- juegos abiertos (perfiles)
+_APPID_RE = re.compile(r"(?:^|\s)AppId=(\d+)(?:\s|$)")
+# Programas que no son juegos aunque tengan .exe o vengan de Steam / Wine.
+NOT_GAMES = {"steam", "steamwebhelper", "reaper", "pressure-vessel-wrap", "pressure-vessel-adverb", "srt-bwrap",
+             "wineserver", "wine", "wine64", "wine-preloader", "wine64-preloader", "wineboot.exe", "services.exe",
+             "winedevice.exe", "plugplay.exe", "explorer.exe", "rpcss.exe", "svchost.exe", "tabtip.exe",
+             "conhost.exe", "start.exe", "steam.exe", "rundll32.exe", "winemenubuilder.exe", "mscorsvw.exe",
+             "proton", "python3", "python", "bwrap", "lutris", "heroic", "bottles", "gamemoded",
+             "crashpad_handler", "unitycrashhandler64.exe", "unitycrashhandler32.exe", "easyanticheat",
+             "upc.exe", "uplaywebcore.exe", "epicgameslauncher.exe", "eosoverlayrenderer-win64-shipping.exe"}
+
+
+def exe_name(path):
+    """Nombre del ejecutable sin carpeta, también para rutas de Wine (C:\\Juegos\\juego.exe)."""
+    return re.split(r"[\\/]", path.strip())[-1].strip().lower()
+
+
+def running_processes(proc_root="/proc"):
+    """[(pid, nombre, línea de comandos)] de los programas del usuario (sin leer su entorno)."""
+    uid = os.getuid()
+    out = []
+    for d in sorted((d for d in os.listdir(proc_root) if d.isdigit()), key=int):
+        base = os.path.join(proc_root, d)
+        try:
+            if os.stat(base).st_uid != uid:
+                continue
+            with open(os.path.join(base, "cmdline"), "rb") as fh:
+                args = [a.decode("utf-8", "replace") for a in fh.read().split(b"\0") if a]
+            with open(os.path.join(base, "comm"), encoding="utf-8", errors="replace") as fh:
+                comm = fh.read().strip()
+        except OSError:
+            continue
+        if args:
+            out.append((int(d), comm, args))
+    return out
+
+
+def game_keys(procs):
+    """Claves de juego que se pueden detectar ahora: 'steam:APPID' y 'exe:nombre'. Orden estable."""
+    keys = []
+    for _pid, comm, args in procs:
+        line = " ".join(args)
+        for appid in _APPID_RE.findall(line):          # reaper SteamLaunch AppId=1245620 -- …
+            if appid != "0" and f"steam:{appid}" not in keys:
+                keys.append(f"steam:{appid}")
+        exe = exe_name(args[0])
+        for name in (exe, comm.lower()):
+            if name and name not in NOT_GAMES and f"exe:{name}" not in keys:
+                keys.append(f"exe:{name}")
+    return keys
+
+
+def normalize_match(text):
+    """Lo que escribe el usuario -> clave de detección. «1245620» o «steam:1245620» = juego de Steam."""
+    text = text.strip()
+    if not text:
+        return ""
+    low = text.lower()
+    if low.startswith("steam:") and low[6:].strip().isdigit():
+        return "steam:" + low[6:].strip()
+    if text.isdigit():
+        return "steam:" + text
+    if low.startswith("exe:"):
+        text = text[4:]
+    name = exe_name(text)
+    return f"exe:{name}" if name else ""
+
+
+def match_profile(profiles, keys):
+    """Primer perfil (en el orden de la lista) cuyo juego está abierto. El nombre del proceso (comm) en
+    Linux se corta a 15 letras, así que un ejecutable largo también vale si coinciden sus primeras 15."""
+    keyset = set(keys)
+    short = {k[4:19] for k in keys if k.startswith("exe:")}
+    for prof in profiles:
+        if not prof.get("enabled", True):
+            continue
+        for m in prof.get("match", []):
+            if m in keyset or (m.startswith("exe:") and len(m) > 19 and m[4:19] in short):
+                return prof
+    return None
+
+
+def steam_library_dirs(home=None):
+    home = home or os.path.expanduser("~")
+    roots = [os.path.join(home, p) for p in (".local/share/Steam", ".steam/steam", ".steam/root",
+                                              ".var/app/com.valvesoftware.Steam/.local/share/Steam")]
+    libs = []
+    for root in roots:
+        vdf = os.path.join(root, "steamapps", "libraryfolders.vdf")
+        candidates = [root]
+        try:
+            with open(vdf, encoding="utf-8", errors="replace") as fh:
+                candidates += re.findall(r'"path"\s+"([^"]+)"', fh.read())
+        except OSError:
+            pass
+        for c in candidates:
+            real = os.path.realpath(os.path.join(c, "steamapps"))
+            if os.path.isdir(real) and real not in libs:
+                libs.append(real)
+    return libs
+
+
+def steam_game_name(appid, home=None):
+    for lib in steam_library_dirs(home):
+        try:
+            with open(os.path.join(lib, f"appmanifest_{appid}.acf"), encoding="utf-8", errors="replace") as fh:
+                m = re.search(r'"name"\s+"([^"]+)"', fh.read())
+        except OSError:
+            continue
+        if m:
+            return m.group(1)
+    return ""
+
+
+def match_label(key, home=None):
+    if key.startswith("steam:"):
+        name = steam_game_name(key[6:], home)
+        return (f"{name} · " if name else "") + T("Steam (AppId {n})", n=key[6:])
+    return key[4:] if key.startswith("exe:") else key
+
+
+def load_profiles(path=None):
+    """Lee profiles.json y descarta lo que esté roto (un perfil dañado no debe impedir abrir LoroPad)."""
+    try:
+        with open(path or PROFILES_FILE, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return []
+    out, seen = [], set()
+    for prof in data.get("profiles", []) if isinstance(data, dict) else []:
+        try:
+            if not isinstance(prof["match"], list) or not isinstance(prof.get("pads", {}), dict):
+                continue
+            match = [normalize_match(str(m)) for m in prof["match"]]
+            match = [m for m in match if m]
+            pads = {}
+            for key, entry in prof.get("pads", {}).items():
+                try:                                   # un mando dañado no se lleva al perfil entero
+                    axes = {str(int(c)): [int(x) for x in v] for c, v in entry["axes"].items() if len(v) == 3}
+                except (KeyError, TypeError, ValueError, AttributeError):
+                    continue
+                axes = {c: v for c, v in axes.items() if v[0] < v[1] and v[2] >= 0}
+                if axes:
+                    pads[str(key).upper()] = {"name": str(entry.get("name", "")), "axes": axes}
+            pid = str(prof.get("id") or "") or f"p{len(out)}"
+            while pid in seen:
+                pid += "_"
+            seen.add(pid)
+            if match:
+                out.append({"id": pid, "name": str(prof.get("name") or match_label(match[0])),
+                            "match": match, "enabled": bool(prof.get("enabled", True)), "pads": pads})
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+    return out
+
+
+def save_profiles(profiles, path=None):
+    save_json(path or PROFILES_FILE, {"version": 1, "profiles": profiles})
+
+
+def new_profile_id(profiles):
+    used = {p["id"] for p in profiles}
+    n = len(profiles) + 1
+    while f"p{n}" in used:
+        n += 1
+    return f"p{n}"
+
+
+def profile_deadzones(entry):
+    """«izq. 8 % · der. 6 %» a partir de los ejes guardados de un mando."""
+    parts = []
+    for codes, text in (((e.ABS_X, e.ABS_Y), "izq."), ((e.ABS_RX, e.ABS_RY, e.ABS_Z, e.ABS_RZ), "der.")):
+        for c in codes:
+            v = entry["axes"].get(str(c))
+            if v:
+                half = (v[1] - v[0]) / 2 or 1
+                parts.append(f"{T(text)} {v[2] / half * 100:.0f} %")
+                break
+    return " · ".join(parts)
+
+
+# ---------------------------------------------------------------- Steam Input
+STEAM_VID = "28de"
+STEAM_VIRTUAL_PIDS = {"11ff"}      # mando virtual que crea Steam Input para los juegos
+
+
+def is_steam_virtual(info):
+    return (info.get("vendor", "").lower() == STEAM_VID and info.get("product", "").lower() in STEAM_VIRTUAL_PIDS) \
+        or info.get("name", "").lower().startswith("steam virtual")
+
+
+def steam_virtual_pads(sys_root="/sys"):
+    """Nombres de los mandos virtuales de Steam Input conectados ahora."""
+    out = []
+    for dev in sorted(glob.glob(f"{sys_root}/class/input/event*")):
+        d = os.path.join(dev, "device")
+        vid = sys_read(os.path.join(d, "id", "vendor")).lower()
+        pid = sys_read(os.path.join(d, "id", "product")).lower()
+        name = sys_read(os.path.join(d, "name"))
+        if (vid == STEAM_VID and pid in STEAM_VIRTUAL_PIDS) or name.lower().startswith("steam virtual"):
+            out.append(name or os.path.basename(dev))
+    return out
+
+
+def steam_open_nodes(nodes, proc_root="/proc"):
+    """De los nodos /dev dados, cuáles tiene abiertos Steam ahora (None si Steam no está abierto)."""
+    wanted = set(nodes)
+    found, running = set(), False
+    for pid, comm, args in running_processes(proc_root):
+        if comm != "steam" and exe_name(args[0]) not in ("steam", "steam.sh"):
+            continue
+        running = True
+        fd_dir = os.path.join(proc_root, str(pid), "fd")
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if target in wanted:
+                found.add(target)
+    return sorted(found) if running else None
 
 
 def detect_family(vid, name, driver):
@@ -611,7 +1016,7 @@ def helper_ready():
 
 
 def bundled(name):
-    """Contenido de un archivo que viene con PadLab (padlab-helper, la regla de polkit)."""
+    """Contenido de un archivo que viene con LoroPad (loropad-helper, la regla de polkit)."""
     try:
         with open(os.path.join(HERE, name), encoding="utf-8") as fh:
             return fh.read()
@@ -622,7 +1027,7 @@ def bundled(name):
 def helper_outdated():
     try:
         with open(HELPER_PATH, encoding="utf-8") as fh:
-            return bundled("padlab-helper") not in (None, fh.read())
+            return bundled("loropad-helper") not in (None, fh.read())
     except OSError:
         return False
 
@@ -677,23 +1082,24 @@ def restore_cmd(entries):
     return f"{chmods} ; udevadm trigger --action=add {syss} ; true"
 
 
-def run_as_root(files, after_cmd):
-    """Copia {destino: contenido} y ejecuta after_cmd con pkexec. Devuelve (ok, mensaje)."""
-    if not shutil.which("pkexec"):
+def run_as_root(files, after_cmd, elevate=("pkexec",)):
+    """Copia {destino: contenido} (None = borrar) y ejecuta after_cmd como administrador, con pkexec
+    (ventana de contraseña) o con sudo (en la terminal). Devuelve (ok, mensaje)."""
+    if not shutil.which(elevate[0]):
         return False, T("No encontré pkexec (polkit); no puedo pedir permisos de administrador.")
-    tmpdir = tempfile.mkdtemp(prefix="padlab-")
+    tmpdir = tempfile.mkdtemp(prefix="loropad-")
     parts = []
-    for dest, content in files.items():
+    for i, (dest, content) in enumerate(files.items()):
         if content is None:
             parts.append(f"rm -f {shlex.quote(dest)}")
             continue
-        tmp = os.path.join(tmpdir, os.path.basename(dest))
-        with open(tmp, "w") as fh:
+        tmp = os.path.join(tmpdir, f"{i}-{os.path.basename(dest)}")    # dos destinos con el mismo nombre no se pisan
+        with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(content)
         os.chmod(tmp, 0o644)
         parts.append(f"install -D -m 644 {shlex.quote(tmp)} {shlex.quote(dest)}")
     parts.append(after_cmd)
-    proc = subprocess.Popen(["pkexec", "/bin/sh", "-c", " && ".join(parts)], stdout=subprocess.PIPE,
+    proc = subprocess.Popen(list(elevate) + ["/bin/sh", "-c", " && ".join(parts)], stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True)
     out, err = _wait(proc)
     r = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
@@ -703,6 +1109,213 @@ def run_as_root(files, after_cmd):
     if r.returncode != 0:
         return False, (r.stderr or r.stdout or T("Error desconocido")).strip()
     return True, ""
+
+
+# ----------------------------------------------------------------------------------
+#  De PadLab a LoroPad (hasta la 0.2.6 se llamaba PadLab)
+# ----------------------------------------------------------------------------------
+def migrate_user_config():
+    """Pasa la configuración de PadLab (calibraciones, asignaciones, nombres, ajustes, mandos ocultos) a
+    LoroPad y quita su inicio automático. Devuelve True si PadLab se iniciaba al encender la PC."""
+    if os.path.isdir(LEGACY_CONF_DIR) and not os.path.exists(CONF_DIR):
+        try:
+            os.rename(LEGACY_CONF_DIR, CONF_DIR)
+            old, new = os.path.join(CONF_DIR, "padlab.conf"), os.path.join(CONF_DIR, "loropad.conf")
+            if os.path.exists(old) and not os.path.exists(new):
+                os.rename(old, new)
+        except OSError:
+            pass
+    if os.path.lexists(LEGACY_AUTOSTART):
+        try:
+            os.remove(LEGACY_AUTOSTART)
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def legacy_system_files():
+    """Archivos del sistema que dejó PadLab (ayudante, calibraciones, permisos de mandos virtuales…)."""
+    fixed = [p for p in (LEGACY_HELPER, LEGACY_POLICY, LEGACY_HWDB, LEGACY_UINPUT_RULE, LEGACY_UINPUT_MODULE)
+             if os.path.lexists(p)]
+    return fixed + sorted(glob.glob(LEGACY_HIDE_GLOB))
+
+
+def _renamed_text(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read().replace("PadLab", APP_NAME)
+    except OSError:
+        return None
+
+
+def legacy_migration_plan():
+    """Lo que hay que hacer como administrador para pasar a LoroPad los archivos del sistema de PadLab:
+    ({destino: contenido, o None para borrar}, comando final). Primero se instalan los nuevos y recién
+    después se borran los viejos: si algo falla, no se pierde nada. (None, None) si no queda nada."""
+    import fnmatch
+    old = legacy_system_files()
+    if not old:
+        return None, None
+    files, cmds = {}, []
+    if LEGACY_HELPER in old:                     # tenía la opción sin contraseña: sigue igual con LoroPad
+        helper, policy = bundled("loropad-helper"), bundled("io.github.mbejutactico.loropad.policy")
+        if helper and policy:
+            files[HELPER_PATH], files[POLICY_PATH] = helper, policy
+            cmds.append(f"chown root:root {HELPER_PATH} && chmod 755 {HELPER_PATH}")
+    uinput = LEGACY_UINPUT_RULE in old or LEGACY_UINPUT_MODULE in old
+    if uinput:
+        files[UINPUT_RULE], files[UINPUT_MODULE] = UINPUT_RULE_TEXT, "uinput\n"
+    hwdb = LEGACY_HWDB in old
+    if hwdb and not os.path.exists(HWDB_FILE):  # las calibraciones guardadas se conservan
+        text = _renamed_text(LEGACY_HWDB)
+        if text is not None:
+            files[HWDB_FILE] = text
+    hides = [p for p in old if fnmatch.fnmatch(p, LEGACY_HIDE_GLOB)]
+    for p in hides:                              # dispositivos ocultados a los juegos
+        new = os.path.join(os.path.dirname(p), os.path.basename(p).replace("61-padlab-hide-", "61-loropad-hide-"))
+        text = _renamed_text(p)
+        if text is not None and not os.path.exists(new):
+            files[new] = text
+    for p in old:
+        files[p] = None
+    if hwdb:
+        cmds.append("systemd-hwdb update")
+    # Avisarle a udev es para no tener que reconectar los mandos: si falla, lo importante ya está hecho
+    soft = (["udevadm control --reload-rules"] if uinput or hides else []) + \
+        (["udevadm trigger --subsystem-match=input --action=change"] if hwdb or hides else [])
+    if soft:
+        cmds.append("{ " + "; ".join(soft) + "; true; }")
+    return files, " && ".join(cmds) or "true"
+
+
+def autostart_exec():
+    """Cómo abrir LoroPad en segundo plano al encender la PC."""
+    launcher = shutil.which("loropad") or os.path.expanduser("~/.local/bin/loropad")
+    if APPIMAGE:                       # desde un AppImage: el archivo .AppImage, no su carpeta temporal
+        return f'"{APPIMAGE}" --tray'
+    if os.path.exists(launcher):
+        return f'"{launcher}" --tray'
+    return f'"{sys.executable}" "{os.path.abspath(__file__)}" --tray'
+
+
+def write_autostart():
+    os.makedirs(os.path.dirname(AUTOSTART_FILE), exist_ok=True)
+    with open(AUTOSTART_FILE, "w", encoding="utf-8") as fh:
+        fh.write(f"[Desktop Entry]\nType=Application\nName={APP_NAME}\n"
+                 f"Comment={T('Prueba y calibración de mandos (segundo plano)')}\n"
+                 f"Exec={autostart_exec()}\nIcon=loropad\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")
+
+
+def migrate_from_padlab_cli():
+    """loropad --migrar-padlab (lo usa install.sh): configuración y archivos del sistema, con sudo."""
+    if migrate_user_config():
+        write_autostart()
+        print("Inicio automático: ahora abre LoroPad.")
+    old = legacy_system_files()
+    files, after = legacy_migration_plan()
+    if not files:
+        print("No quedan ajustes del sistema de PadLab.")
+        return 0
+    print("Ajustes del sistema de PadLab que pasan a LoroPad (calibraciones, mandos ocultos, permisos):")
+    for f in old:
+        print("   " + f)
+    elevate = ("sudo",) if sys.stdin.isatty() and shutil.which("sudo") else ("pkexec",)
+    ok, msg = run_as_root(files, after, elevate)
+    print("Listo: ahora son de LoroPad." if ok else
+          "No se pudieron pasar: " + msg + "\nLoroPad te lo va a ofrecer de nuevo al abrirlo.")
+    return 0 if ok else 1
+
+
+# ----------------------------------------------------------------------------------
+#  Versiones nuevas y reportes
+# ----------------------------------------------------------------------------------
+def parse_version(text):
+    nums = [int(n) for n in re.findall(r"\d+", text or "")[:3]]
+    return tuple(nums + [0] * (3 - len(nums)))
+
+
+def is_newer(latest, current=APP_VERSION):
+    return bool(re.search(r"\d", latest or "")) and parse_version(latest) > parse_version(current)
+
+
+def fetch_latest_release(timeout=8):
+    """(versión, página) del último release publicado en GitHub. Solo se envía la versión de LoroPad."""
+    import urllib.request
+    req = urllib.request.Request(RELEASES_API, headers={"Accept": "application/vnd.github+json",
+                                                        "User-Agent": f"{APP_NAME}/{APP_VERSION}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        data = json.load(r)
+    return str(data.get("tag_name", "")).lstrip("vV"), data.get("html_url") or RELEASES_URL
+
+
+def os_pretty_name():
+    for path in ("/etc/os-release", "/usr/lib/os-release"):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                for line in fh:
+                    if line.startswith("PRETTY_NAME="):
+                        return line.split("=", 1)[1].strip().strip('"')
+        except OSError:
+            continue
+    return "Linux"
+
+
+def report_url(pad=None):
+    """Página para reportar un fallo en GitHub, con la versión, el sistema y el mando ya completados."""
+    import platform
+    import urllib.parse
+    how = "AppImage" if APPIMAGE else "AUR" if HERE.startswith("/usr/share/") else "install.sh"
+    lines = [f"{APP_NAME} {APP_VERSION} ({how})", os_pretty_name(), f"kernel {platform.release()}",
+             f"{os.environ.get('XDG_SESSION_TYPE', '?')} {os.environ.get('XDG_CURRENT_DESKTOP', '?')}"]
+    if pad is not None:
+        lines.append(f"Mando: {pad.name} ({pad.vid:04x}:{pad.pid:04x}, driver {pad.driver or '?'})")
+    params = {"template": "01-fallo.yml", "sistema": "\n".join(lines), "forma": how}
+    return ISSUES_URL + "?" + urllib.parse.urlencode(params)
+
+
+# ----------------------------------------------------------------------------------
+#  Zeus (↑ ↑ ↓ ↓ ← → ← → B A con el mando)
+# ----------------------------------------------------------------------------------
+KONAMI_DIRS = ("up", "up", "down", "down", "left", "right", "left", "right")
+# B y A: en un mando de Xbox la B es la de la derecha y la A la de abajo; con nombres de Nintendo, al revés
+KONAMI_CODES = (KONAMI_DIRS + ("east", "south"), KONAMI_DIRS + ("south", "east"))
+
+
+class KonamiTracker:
+    """Reconoce el código Konami: cada botón NUEVO que se aprieta entra a la lista; si se tarda mucho
+    entre uno y otro, se empieza de nuevo."""
+
+    def __init__(self, timeout=2.0):
+        self.timeout = timeout
+        self.history = deque(maxlen=len(KONAMI_CODES[0]))
+        self.held = set()
+        self.last = 0.0
+
+    def feed(self, held, now=None):
+        now = time.monotonic() if now is None else now
+        pressed = [t for t in ("up", "down", "left", "right", "south", "east") if t in held and t not in self.held]
+        self.held = set(held)
+        for token in pressed:
+            if now - self.last > self.timeout:
+                self.history.clear()
+            self.last = now
+            self.history.append(token)
+            if tuple(self.history) in KONAMI_CODES:
+                self.history.clear()
+                return True
+        return False
+
+
+def pad_tokens(pad):
+    """Lo que el código Konami mira del mando: la cruceta y los botones de abajo y de la derecha."""
+    x, y = pad.dpad()
+    held = {name for name, on in (("up", y < 0), ("down", y > 0), ("left", x < 0), ("right", x > 0)) if on}
+    for role in ("south", "east"):
+        code = pad.role_codes.get(role)
+        if code is not None and code in pad.pressed:
+            held.add(role)
+    return held
 
 
 # ----------------------------------------------------------------------------------
@@ -920,15 +1533,17 @@ class Pad:
 # ----------------------------------------------------------------------------------
 #  Mando Xbox virtual (uinput)
 # ----------------------------------------------------------------------------------
-VIRTUAL_PHYS = "padlab-virtual"
+VIRTUAL_PHYS = "loropad-virtual"
 VIRTUAL_ROLES = ("south", "east", "west", "north", "tl", "tr", "tl2", "tr2",
                  "select", "start", "mode", "thumbl", "thumbr")
 ROLE_TEXT = dict(south="A (abajo)", east="B (derecha)", west="X (izquierda)", north="Y (arriba)",
                  tl="LB (hombro izq.)", tr="RB (hombro der.)", tl2="LT (gatillo izq.)",
                  tr2="RT (gatillo der.)", select="Back / Select", start="Start", mode="Guía / Home",
                  thumbl="Clic stick izquierdo", thumbr="Clic stick derecho")
-UINPUT_RULE = "/etc/udev/rules.d/61-padlab-uinput.rules"
-UINPUT_MODULE = "/etc/modules-load.d/padlab-uinput.conf"
+UINPUT_RULE = "/etc/udev/rules.d/61-loropad-uinput.rules"
+UINPUT_MODULE = "/etc/modules-load.d/loropad-uinput.conf"
+UINPUT_RULE_TEXT = ('# Creado por LoroPad: permite al usuario de la sesión crear mandos virtuales\n'
+                    'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"\n')
 
 
 def uinput_ready():
@@ -1923,6 +2538,8 @@ class MapWizard(QDialog):
 #  Ventana principal
 # ----------------------------------------------------------------------------------
 class Main(QMainWindow):
+    update_result = Signal(str, str, str)       # (estado, versión, página): llega desde otro hilo
+
     def __init__(self):
         super().__init__()
         self.setWindowTitle(APP_NAME + " — " + T("prueba y calibración de mandos"))
@@ -1937,6 +2554,15 @@ class Main(QMainWindow):
         self.waiting = {}         # key_id -> [VirtualXbox] cuyo mando real se desconectó (siguen vivos)
         self.hidden = {}          # path -> nodos del mando real ocultados a los juegos
         self.mappings = self._load_json(MAPPINGS_FILE)
+        self.konami = {}          # path -> KonamiTracker (Zeus)
+        self.profiles = load_profiles()
+        self.active_profile = None   # perfil del juego abierto ahora
+        self.profile_base = {}    # path -> {código: AbsInfo} de antes de aplicar el perfil (para volver)
+        self.battery = {}         # path -> battery_level()
+        self.battery_low = set()  # paths ya avisados de batería baja
+        self.steam_clash = None   # Steam Input choca con el mando virtual: {"pads": [...], "open": [...]}
+        self._tray_icon_key = None
+        self._watch_n = 0
         self.quitting = False
         self.tray = None
         self._restore_leftovers()
@@ -1949,8 +2575,11 @@ class Main(QMainWindow):
         self.cb_pad.setMinimumWidth(200)
         self.cb_pad.currentIndexChanged.connect(self._select)
         top.addWidget(self.cb_pad, 1)
+        self.lbl_batt = QLabel()
+        self.lbl_batt.hide()
+        top.addWidget(self.lbl_batt)
         top.addSpacing(16)
-        self.settings = QSettings("padlab", "padlab")
+        self.settings = QSettings("loropad", "loropad")
         top.addWidget(QLabel(T("Estilo:")))
         self.cb_family = QComboBox()
         for k, v in FAMILIES.items():
@@ -2016,9 +2645,11 @@ class Main(QMainWindow):
         self._build_test_tab()
         self._build_virtual_tab()
         self._build_calib_tab()
+        self._build_profiles_tab()
         self._build_info_tab()
         self.diag_tab = self._build_diag_tab()
-        self.need_pad = [self.tabs.widget(i) for i in (1, 2, 3)]   # pestañas que necesitan un mando
+        # pestañas que necesitan un mando: Xbox virtual, Calibración e Información (Perfiles no)
+        self.need_pad = [self.tabs.widget(i) for i in (1, 2, 4)]
         self._setup_tray()
         self._build_settings_tab()
         self._start_server()
@@ -2028,10 +2659,19 @@ class Main(QMainWindow):
         self.ui_timer.start()
         self.scan_timer = QTimer(self, interval=1500, timeout=self.scan)
         self.scan_timer.start()
+        self.watch_timer = QTimer(self, interval=3000, timeout=self._watch)   # juegos, Steam y batería
+        self.watch_timer.start()
         self.calib_state = None
         self.axis_rows, self.btn_labels = {}, {}
         self._rebuild_combo()
         self.scan()
+        self.update_result.connect(self._on_update_result)
+        QTimer.singleShot(300, self, self._watch)            # con «self»: si la ventana ya no existe, no se llaman
+        QTimer.singleShot(1500, self, self._offer_legacy_migration)
+        QTimer.singleShot(5000, self, lambda: self.check_updates(manual=False))
+        # En segundo plano LoroPad puede quedar abierto días: volver a mirar cada 6 h (consulta 1 vez al día)
+        self.update_timer = QTimer(self, interval=6 * 3600 * 1000, timeout=lambda: self.check_updates(manual=False))
+        self.update_timer.start()
 
     # ------------------------------------------------------------------ escaneo
     def scan(self):
@@ -2047,6 +2687,10 @@ class Main(QMainWindow):
                                 T("El mando Xbox virtual sigue activo: reconecta el mando para seguir jugando."))
                     QTimer.singleShot(0, self._update_tray)
                 was_hidden = self.hidden.pop(path, None) is not None
+                self.profile_base.pop(path, None)
+                self.konami.pop(path, None)
+                self.battery.pop(path, None)
+                self.battery_low.discard(path)
                 self.pads[path].close()
                 del self.pads[path]
                 if was_hidden:
@@ -2056,8 +2700,8 @@ class Main(QMainWindow):
         self.denied &= paths
         for path in sorted(paths - set(self.pads) - self.ignored):
             info = describe_node(path)
-            if not info["is_gamepad"] or info.get("is_virtual"):
-                self.ignored.add(path)
+            if not info["is_gamepad"] or info.get("is_virtual") or is_steam_virtual(info):
+                self.ignored.add(path)          # mandos virtuales (de LoroPad o de Steam Input): no son tuyos
                 continue
             try:
                 self.pads[path] = Pad(info)
@@ -2076,9 +2720,13 @@ class Main(QMainWindow):
         self._update_banner()
 
     def _on_pad_connected(self, pad):
+        pad.listeners.append(self._konami_feed)
         saved = self.mappings.get(pad.key_id) if isinstance(getattr(self, "mappings", None), dict) else None
         if saved:
             pad.apply_mapping({r: int(c) for r, c in saved.items()})
+        if self.active_profile and self._apply_profile_to(pad):
+            self.notify(T("Perfil «{x}» aplicado", x=self.active_profile["name"]), pad.label)
+            self._refresh_profile_ui()
         entry = self.calib.get(pad.key_id) if isinstance(getattr(self, "calib", None), dict) else None
         if entry is not None and not entry.get("key") and pad.match_key:
             entry["key"] = pad.match_key        # se usa la próxima vez que se escriba la regla del sistema
@@ -2114,7 +2762,7 @@ class Main(QMainWindow):
                 T("⚠ No tengo permiso para leer: <b>{names}</b>.<br>"
                   "Normalmente el sistema da acceso a los mandos automáticamente. Si no, agrega tu usuario "
                   "al grupo <i>input</i> con <code>sudo usermod -aG input $USER</code> y vuelve a iniciar sesión.",
-                  names=names) + "<br>" + T("Si PadLab lo ocultó para el mando virtual, desconéctalo y vuelve a conectarlo."))
+                  names=names) + "<br>" + T("Si LoroPad lo ocultó para el mando virtual, desconéctalo y vuelve a conectarlo."))
             self.banner.show()
         else:
             self.banner.hide()
@@ -2128,6 +2776,7 @@ class Main(QMainWindow):
             self.cb_pad.addItem(f"{pad.label}  ·  {conn}  ·  {pad.key_id}", path)
         self.cb_pad.blockSignals(False)
         self._fit_popup(self.cb_pad)
+        self._refresh_battery()
         self._update_tray()
         if self.pads:
             idx = max(0, self.cb_pad.findData(keep)) if keep else 0
@@ -2158,6 +2807,8 @@ class Main(QMainWindow):
         self._fill_info_tab()
         self._fill_calib_tab()
         self._fill_virtual_tab()
+        self._refresh_profile_ui()
+        self._update_batt_label()
         self._update_tray()
 
     def _update_layout_note(self):
@@ -2165,7 +2816,7 @@ class Main(QMainWindow):
         if pad and pad.layout == "bt-hid" and not pad.custom_map:
             self.layout_note_lbl.setText(T(
                 "ℹ Este mando envía los botones en un orden distinto al habitual (pasa con algunos mandos por "
-                "Bluetooth). PadLab aplicó la distribución conocida; si algún botón no coincide en la prueba o "
+                "Bluetooth). LoroPad aplicó la distribución conocida; si algún botón no coincide en la prueba o "
                 "en el mando virtual, usa <b>Asignar botones</b>."))
             self.layout_note.show()
         else:
@@ -2310,6 +2961,7 @@ class Main(QMainWindow):
         while self.btn_grid.count():
             item = self.btn_grid.takeAt(0)
             if item.widget():
+                item.widget().hide()            # que no quede dibujada hasta que Qt la borre
                 item.widget().deleteLater()
         self.btn_labels = {}
         lab = labels(self.names())
@@ -2373,19 +3025,19 @@ class Main(QMainWindow):
         hints = QApplication.styleHints()
         if hasattr(hints, "colorSchemeChanged"):          # el escritorio pasó a claro u oscuro
             hints.colorSchemeChanged.connect(
-                lambda *_: QTimer.singleShot(500, lambda: self.tray.setIcon(tray_icon(self.settings.value("tray_icon", "mono"))))
-                if self.tray else None)
+                lambda *_: QTimer.singleShot(500, lambda: self._set_tray_icon(force=True)) if self.tray else None)
         menu = QMenu()
-        self.act_show = menu.addAction(T("Abrir PadLab"))
+        self.act_show = menu.addAction(T("Abrir LoroPad"))
         self.act_show.triggered.connect(self.show_window)
-        menu.addSeparator()
+        self.batt_actions = []
+        self.sep_batt = menu.addSeparator()       # aquí van las líneas de batería de cada mando
         self.act_virtual = menu.addAction("")
         self.act_virtual.triggered.connect(self._tray_virtual)
         self.act_waiting = menu.addAction(T("Apagar mando Xbox virtual en espera"))
         self.act_waiting.triggered.connect(self._close_waiting)
         self.act_waiting.setVisible(False)
         menu.addSeparator()
-        act_quit = menu.addAction(T("Salir de PadLab"))
+        act_quit = menu.addAction(T("Salir de LoroPad"))
         act_quit.triggered.connect(self.quit_app)
         self.tray_menu = menu
         self.tray.setContextMenu(menu)
@@ -2434,7 +3086,48 @@ class Main(QMainWindow):
             tip += " · " + T("Xbox virtual activo")
         elif self.waiting:
             tip += " · " + T("Xbox virtual esperando al mando")
-        self.tray.setToolTip(tip)
+        lines = [tip]
+        batt_lines = []
+        for path, pad in sorted(self.pads.items()):
+            info = self.battery.get(path)
+            if info:
+                batt_lines.append(f"{battery_icon(info)} {pad.label}: {battery_text(info)}")
+        lines += batt_lines
+        if self.active_profile:
+            lines.append(T("🎯 Perfil: {x}", x=self.active_profile["name"]))
+        if self.steam_clash:
+            lines.append(T("⚠ Steam Input choca con el mando virtual"))
+        self.tray.setToolTip("\n".join(lines))
+        if [a.text() for a in self.batt_actions] != batt_lines:     # solo si cambió (el menú puede estar abierto)
+            menu = self.tray_menu
+            for act in self.batt_actions:
+                menu.removeAction(act)
+                act.deleteLater()
+            self.batt_actions = []
+            for text in batt_lines:
+                act = QAction(text, menu)
+                act.setEnabled(False)
+                menu.insertAction(self.sep_batt, act)
+                self.batt_actions.append(act)
+        self._set_tray_icon()
+
+    def _set_tray_icon(self, force=False):
+        """Ícono junto al reloj, con la batería del mando más descargado si se eligió mostrarla."""
+        if not getattr(self, "tray", None):
+            return
+        kind = self.settings.value("tray_icon", "mono")
+        level = None
+        if self.settings.value("tray_battery", "true") == "true":
+            known = [b for p, b in self.battery.items() if p in self.pads and b and b["percent"] is not None]
+            if known:
+                low = min(known, key=lambda b: b["percent"])
+                level = (low["percent"], low["status"] == "Charging")
+        key = (kind, level)
+        if key == self._tray_icon_key and not force:
+            return
+        self._tray_icon_key = key
+        icon = tray_icon(kind)
+        self.tray.setIcon(battery_overlay(icon, *level) if level else icon)
 
     def _close_waiting(self):
         """Apaga los mandos virtuales cuyo mando real se desconectó y no volvió."""
@@ -2448,8 +3141,113 @@ class Main(QMainWindow):
         if getattr(self, "tray", None) and self.settings.value("notify", "true") == "true":
             self.tray.showMessage(title, text, app_icon(), 4000)
 
+    # ------------------------------------------- vigilancia: juegos, Steam y batería
+    def _watch(self):
+        """Cada 3 s: perfil del juego abierto y Steam Input; la batería cada 30 s."""
+        self._watch_n += 1
+        for step in (self._check_profiles, self._check_steam):
+            try:
+                step()
+            except Exception as ex:          # un fallo aquí no debe frenar lo demás
+                print(f"LoroPad: {step.__name__}: {ex}", file=sys.stderr)
+        if self._watch_n % 10 == 1:
+            self._refresh_battery()
+
+    def _virtual_nodes(self):
+        """Nodos /dev del mando real y del virtual de cada mando Xbox virtual activo."""
+        nodes = []
+        for path, vx in self.virtuals.items():
+            nodes.append(path)
+            pad = self.pads.get(path)
+            if pad:
+                nodes += hidraw_nodes(pad.event)
+            vdev = getattr(getattr(vx, "ui", None), "device", None)
+            if getattr(vdev, "path", None):
+                nodes.append(vdev.path)
+        return nodes
+
+    def _check_steam(self):
+        """¿Steam Input está manejando un mando mientras el Xbox virtual de LoroPad está activo? Entonces el
+        juego puede recibir todo dos veces (el mando de Steam y el de LoroPad)."""
+        clash = None
+        if self.virtuals:
+            steam_pads = steam_virtual_pads()
+            if steam_pads:
+                clash = {"pads": steam_pads, "open": steam_open_nodes(self._virtual_nodes()) or []}
+        was = self.steam_clash
+        self.steam_clash = clash
+        if clash and not was:
+            self.notify(T("Steam Input choca con el mando virtual"),
+                        T("El juego puede recibir cada botón dos veces. Desactiva Steam Input para ese juego "
+                          "(más detalles en la pestaña Xbox virtual)."))
+        if bool(clash) != bool(was) or (clash and clash != was):
+            self._show_steam_clash()
+            self._update_tray()
+
+    def _show_steam_clash(self):
+        clash = self.steam_clash
+        if not clash:
+            self.box_steam.hide()
+            self.tabs.setTabText(self.tabs.indexOf(self.virtual_tab), T("Xbox virtual"))
+            return
+        text = (T("⚠ <b>Steam Input está activo</b> y creó su propio mando ({x}) mientras el mando Xbox virtual de "
+                  "LoroPad está encendido: el juego puede ver dos mandos o recibir cada botón dos veces.",
+                  x=html.escape(", ".join(clash["pads"])))
+                + "<br>" + T("<b>Cómo arreglarlo:</b> en Steam, clic derecho en el juego → <i>Propiedades</i> → "
+                             "<i>Mando</i> → <i>Desactivar Steam Input</i>. O apaga el mando virtual de LoroPad "
+                             "si prefieres que lo maneje Steam."))
+        real_hid = [n for n in clash["open"] if n.startswith("/dev/hidraw")]
+        if real_hid and not self.chk_hide.isChecked():
+            text += "<br>" + T("Steam también lee tu mando real directamente ({x}): marca «Ocultar el mando real "
+                               "a los juegos» para que no lo vea.", x=", ".join(real_hid))
+        self.box_steam.setText(text)
+        self.box_steam.show()
+        self.tabs.setTabText(self.tabs.indexOf(self.virtual_tab), T("Xbox virtual") + " ⚠")
+
+    def _refresh_battery(self, notify=True):
+        for path, pad in list(self.pads.items()):
+            info = battery_level(pad.event)
+            self.battery[path] = info
+            if battery_is_low(info):
+                if path not in self.battery_low:
+                    self.battery_low.add(path)
+                    if notify:
+                        self.notify(T("Batería baja"), f"{pad.label}: {battery_text(info)}")
+            elif info and (info["status"] in ("Charging", "Full")
+                           or (info["percent"] is not None and info["percent"] > BATTERY_LOW + 5)):
+                self.battery_low.discard(path)
+        for path in list(self.battery):
+            if path not in self.pads:
+                del self.battery[path]
+        self._update_batt_label()
+        if self.current and hasattr(self, "info_labels"):       # pestaña Información al día
+            self.info_labels["Batería"].setText(battery_text(self.battery.get(self.current.path)))
+        self._update_tray()
+
+    def _update_batt_label(self):
+        pad = self.current
+        info = self.battery.get(pad.path) if pad else None
+        if not info or info["percent"] is None:
+            self.lbl_batt.hide()
+            return
+        self.lbl_batt.setText(f"{battery_icon(info)} " + ("≈" if info["approx"] else "") + f"{info['percent']} %")
+        self.lbl_batt.setToolTip(T("Batería del mando: {x}", x=battery_text(info)))
+        self.lbl_batt.setStyleSheet("color:#da4453;font-weight:bold;" if battery_is_low(info) else "")
+        self.lbl_batt.show()
+
+    def _stop_watch(self):
+        """Al salir: sin vigilancia, y los mandos vuelven a lo que tenían antes del perfil del juego."""
+        for name in ("watch_timer", "update_timer"):
+            if getattr(self, name, None):
+                getattr(self, name).stop()
+        try:
+            self._end_profile()
+        except Exception as ex:
+            print(f"LoroPad: al quitar el perfil: {ex}", file=sys.stderr)
+
     def quit_app(self, relaunch=False):
         self.quitting = True
+        self._stop_watch()
         for vx in list(self.virtuals.values()) + [v for q in self.waiting.values() for v in q]:
             vx.close()
         self.virtuals.clear()
@@ -2465,6 +3263,130 @@ class Main(QMainWindow):
         if relaunch:
             QProcess.startDetached(*relaunch_command())
         QApplication.quit()
+
+    # ------------------------------------------------------------ de PadLab a LoroPad
+    def _offer_legacy_migration(self):
+        old = legacy_system_files()
+        if not old or self.settings.value("legacy_skip", "false") == "true":
+            return
+        box = QMessageBox(QMessageBox.Question, APP_NAME, T(
+            "PadLab ahora se llama <b>LoroPad</b> 🦜<br><br>Quedaron ajustes del sistema con el nombre viejo: "
+            "tus calibraciones guardadas, los dispositivos ocultados, el permiso para el mando virtual o la opción "
+            "sin contraseña.<br><br>¿Pasarlos a LoroPad? Se mantienen igual y se borran los de PadLab. "
+            "Pide tu contraseña una vez."), parent=self)
+        box.setDetailedText("\n".join(old))
+        yes = box.addButton(T("Pasar a LoroPad"), QMessageBox.AcceptRole)
+        box.addButton(T("Ahora no"), QMessageBox.RejectRole)
+        never = QCheckBox(T("No volver a preguntar"))
+        box.setCheckBox(never)
+        box.exec()
+        if never.isChecked():
+            self.settings.setValue("legacy_skip", "true")
+        if box.clickedButton() is not yes:
+            return
+        files, after = legacy_migration_plan()
+        ok, msg = run_as_root(files, after) if files else (True, "")
+        if ok:
+            self.notify(APP_NAME, T("Listo: los ajustes de PadLab ahora son de LoroPad."))
+        else:
+            QMessageBox.warning(self, APP_NAME, T("No se pudieron pasar:") + f"\n{msg}")
+        self.chk_nopass.blockSignals(True)
+        self.chk_nopass.setChecked(helper_ready())
+        self.chk_nopass.blockSignals(False)
+        self.btn_helper_update.setVisible(helper_ready() and helper_outdated())
+        self.box_uinput.setVisible(not uinput_ready())
+
+    # ------------------------------------------------------------ versiones nuevas y reportes
+    def check_updates(self, manual=False):
+        """Busca en otro hilo si hay un release nuevo. Sola: una vez al día y solo si está activado."""
+        if not manual:
+            if self.settings.value("check_updates", "true") != "true":
+                return
+            try:
+                last = float(self.settings.value("update_checked", 0) or 0)
+            except (TypeError, ValueError):
+                last = 0.0
+            if 0 <= time.time() - last < 86400:       # si el reloj se atrasó, se vuelve a consultar
+                return
+        import threading
+        self.btn_check.setEnabled(False)
+        if manual:
+            self.lbl_update.setText(T("Buscando…"))
+
+        def work():
+            try:
+                latest, url = fetch_latest_release()
+                status = "new" if is_newer(latest) else "same"
+            except Exception:
+                latest, url, status = "", RELEASES_URL, "error"
+            self.update_result.emit(status, latest, url)
+        self._update_manual = manual
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_update_result(self, status, latest, url):
+        self.btn_check.setEnabled(True)
+        if status != "error":
+            self.settings.setValue("update_checked", time.time())
+        if status == "new":
+            self.lbl_update.setText(T("Hay una versión nueva: <b>{v}</b> · <a href='{url}'>ver novedades y descargar</a>",
+                                      v=latest, url=url))
+            if self.settings.value("update_notified", "") != latest or self._update_manual:
+                self.settings.setValue("update_notified", latest)
+                self.notify(T("LoroPad {v} disponible", v=latest), T("Mira las novedades en Ajustes."))
+        elif status == "same":
+            self.lbl_update.setText(T("Tienes la última versión ({v}).", v=APP_VERSION) if self._update_manual else "")
+        elif self._update_manual:
+            self.lbl_update.setText(T("No pude consultar GitHub (¿sin internet?)."))
+
+    def _report_problem(self):
+        QDesktopServices.openUrl(QUrl(report_url(self.current)))
+
+    # ------------------------------------------------------------ Zeus
+    def _in_front(self):
+        """La ventana de LoroPad es la que el usuario tiene adelante (no cerrada, minimizada ni tapada)."""
+        return self.isVisible() and not self.isMinimized() and self.isActiveWindow()
+
+    def _konami_feed(self, pad):
+        if not self._in_front():
+            self.konami.pop(pad.path, None)     # jugando con LoroPad atrás: nada de Zeus ni código a medias
+            return
+        tracker = self.konami.setdefault(pad.path, KonamiTracker())
+        if tracker.feed(pad_tokens(pad)):
+            QTimer.singleShot(0, lambda: self._show_zeus(pad))
+
+    def _show_zeus(self, pad=None):
+        if getattr(self, "_zeus_open", False):
+            return
+        self._zeus_open = True
+        try:
+            if pad is not None and pad.can_rumble and not pad.disconnected:
+                try:
+                    pad.rumble(0.5, 1.0, 350)          # un saludo con el mando
+                except OSError:
+                    pass
+            dlg = QDialog(self)
+            dlg.setObjectName("zeus")
+            dlg.setWindowTitle(T("¡Encontraste a Zeus!"))
+            v = QVBoxLayout(dlg)
+            pic = QLabel()
+            pm = QPixmap(ZEUS_IMAGE)
+            if not pm.isNull():
+                pic.setPixmap(pm.scaledToWidth(280, Qt.SmoothTransformation))
+            pic.setAlignment(Qt.AlignCenter)
+            v.addWidget(pic)
+            txt = QLabel(T("¡Hola, hola! Soy <b>Zeus</b> 🦜, el loro de la casa y el que le da nombre a LoroPad."
+                           "<br><br>↑ ↑ ↓ ↓ ← → ← → B A… ¡yo también me lo sé!"))
+            txt.setWordWrap(True)
+            txt.setAlignment(Qt.AlignCenter)
+            txt.setMinimumWidth(300)
+            v.addWidget(txt)
+            ok = QPushButton(T("¡Hola, Zeus!"))
+            ok.clicked.connect(dlg.accept)
+            v.addWidget(ok, 0, Qt.AlignCenter)
+            self.zeus_dialog = dlg
+            dlg.exec()
+        finally:
+            self._zeus_open = False
 
     # ------------------------------------------------------------ pestaña Ajustes
     def _build_settings_tab(self):
@@ -2491,13 +3413,18 @@ class Main(QMainWindow):
         self.chk_bg = QCheckBox(T("Al cerrar la ventana, seguir funcionando en segundo plano (ícono junto al reloj)"))
         self.chk_bg.setChecked(self.settings.value("background", "true") == "true")
         self.chk_bg.toggled.connect(lambda on: self.settings.setValue("background", "true" if on else "false"))
-        self.chk_autostart = QCheckBox(T("Iniciar PadLab al encender la PC (directo en segundo plano)"))
+        self.chk_autostart = QCheckBox(T("Iniciar LoroPad al encender la PC (directo en segundo plano)"))
         self.chk_autostart.setChecked(os.path.exists(AUTOSTART_FILE))
         self.chk_autostart.toggled.connect(self._autostart_changed)
-        self.chk_notify = QCheckBox(T("Mostrar avisos (mando conectado, mando virtual activado)"))
+        self.chk_notify = QCheckBox(T("Mostrar avisos (mando virtual, perfiles de juego, batería baja, Steam Input)"))
         self.chk_notify.setChecked(self.settings.value("notify", "true") == "true")
         self.chk_notify.toggled.connect(lambda on: self.settings.setValue("notify", "true" if on else "false"))
-        for c in (self.chk_bg, self.chk_autostart, self.chk_notify):
+        self.chk_traybatt = QCheckBox(T("Mostrar la batería del mando en el ícono junto al reloj"))
+        self.chk_traybatt.setToolTip(T("Una barrita debajo del ícono: verde, amarilla o roja según la carga. "
+                                       "Solo aparece si el mando informa su batería."))
+        self.chk_traybatt.setChecked(self.settings.value("tray_battery", "true") == "true")
+        self.chk_traybatt.toggled.connect(self._tray_battery_changed)
+        for c in (self.chk_bg, self.chk_autostart, self.chk_notify, self.chk_traybatt):
             gv.addWidget(c)
         self.cb_trayicon = QComboBox()
         self.cb_trayicon.addItem(T("Monocromo (como los demás íconos de la bandeja)"), "mono")
@@ -2512,7 +3439,7 @@ class Main(QMainWindow):
         ti.addStretch(1)
         gv.addLayout(ti)
         if not getattr(self, "tray", None):
-            warn = QLabel(T("⚠ Tu escritorio no tiene bandeja del sistema: al cerrar la ventana, PadLab se cerrará."))
+            warn = QLabel(T("⚠ Tu escritorio no tiene bandeja del sistema: al cerrar la ventana, LoroPad se cerrará."))
             warn.setStyleSheet("color:#f67400;")
             gv.addWidget(warn)
         v.addWidget(g)
@@ -2530,16 +3457,41 @@ class Main(QMainWindow):
         self.lbl_nopass.setWordWrap(True)
         self.lbl_nopass.setStyleSheet("color:#9aa3ad;font-size:12px;")
         gpv.addWidget(self.lbl_nopass)
-        self.btn_helper_update = QPushButton(T("Actualizar el ayudante a esta versión de PadLab"))
+        self.btn_helper_update = QPushButton(T("Actualizar el ayudante a esta versión de LoroPad"))
         self.btn_helper_update.clicked.connect(lambda: self._install_helper(True))
         self.btn_helper_update.setVisible(helper_ready() and helper_outdated())
         gpv.addWidget(self.btn_helper_update)
-        if bundled("padlab-helper") is None or bundled("io.github.mbejutactico.padlab.policy") is None:
+        if bundled("loropad-helper") is None or bundled("io.github.mbejutactico.loropad.policy") is None:
             self.chk_nopass.setEnabled(False)
-            self.chk_nopass.setToolTip(T("Falta padlab-helper junto a PadLab: reinstala con install.sh."))
+            self.chk_nopass.setToolTip(T("Falta loropad-helper junto a LoroPad: reinstala con install.sh."))
         v.addWidget(gp)
 
-        about = QLabel(f"<b>{APP_NAME} {APP_VERSION}</b><br>"
+        gu = QGroupBox(T("Actualizaciones y ayuda"))
+        guv = QVBoxLayout(gu)
+        self.chk_updates = QCheckBox(T("Avisarme cuando haya una versión nueva (consulta GitHub una vez al día)"))
+        self.chk_updates.setChecked(self.settings.value("check_updates", "true") == "true")
+        self.chk_updates.toggled.connect(
+            lambda on: self.settings.setValue("check_updates", "true" if on else "false"))
+        guv.addWidget(self.chk_updates)
+        ur = QHBoxLayout()
+        self.btn_check = QPushButton(T("Buscar ahora"))
+        self.btn_check.clicked.connect(lambda: self.check_updates(manual=True))
+        ur.addWidget(self.btn_check)
+        self.lbl_update = QLabel()
+        self.lbl_update.setOpenExternalLinks(True)
+        self.lbl_update.setWordWrap(True)
+        ur.addWidget(self.lbl_update, 1)
+        guv.addLayout(ur)
+        self.btn_report = QPushButton(T("Reportar un problema…"))
+        self.btn_report.setToolTip(T("Abre GitHub con tu versión de LoroPad, tu sistema y el mando elegido ya completados."))
+        self.btn_report.clicked.connect(self._report_problem)
+        rr = QHBoxLayout()
+        rr.addWidget(self.btn_report)
+        rr.addStretch(1)
+        guv.addLayout(rr)
+        v.addWidget(gu)
+
+        about = QLabel(f"<b>{APP_NAME} {APP_VERSION}</b> · " + T("antes PadLab") + "<br>"
                        + T("Probar, calibrar y diagnosticar mandos de juego en Linux.") + "<br>"
                        + f"<a href='{APP_URL}'>{APP_URL}</a><br><br>"
                        + "<span style='color:#9aa3ad;'>"
@@ -2552,7 +3504,7 @@ class Main(QMainWindow):
 
     def _lang_changed(self):
         self.settings.setValue("lang", self.cb_lang.currentData())
-        if QMessageBox.question(self, APP_NAME, T("El idioma cambia al reiniciar PadLab. ¿Reiniciar ahora?")
+        if QMessageBox.question(self, APP_NAME, T("El idioma cambia al reiniciar LoroPad. ¿Reiniciar ahora?")
                                 ) == QMessageBox.Yes:
             self.restart_app()
 
@@ -2576,10 +3528,10 @@ class Main(QMainWindow):
     def _install_helper(self, on):
         """Instala (o quita) el ayudante y la regla de polkit. Pide la contraseña una vez."""
         if on:
-            files = {HELPER_PATH: bundled("padlab-helper"),
-                     POLICY_PATH: bundled("io.github.mbejutactico.padlab.policy")}
+            files = {HELPER_PATH: bundled("loropad-helper"),
+                     POLICY_PATH: bundled("io.github.mbejutactico.loropad.policy")}
             if None in files.values():
-                QMessageBox.warning(self, APP_NAME, T("Falta padlab-helper junto a PadLab: reinstala con install.sh."))
+                QMessageBox.warning(self, APP_NAME, T("Falta loropad-helper junto a LoroPad: reinstala con install.sh."))
                 return False
             ok, msg = run_as_root(files, f"chown root:root {HELPER_PATH} && chmod 755 {HELPER_PATH}")
         else:
@@ -2591,8 +3543,11 @@ class Main(QMainWindow):
 
     def _tray_icon_changed(self):
         self.settings.setValue("tray_icon", self.cb_trayicon.currentData())
-        if getattr(self, "tray", None):
-            self.tray.setIcon(tray_icon(self.settings.value("tray_icon", "mono")))
+        self._set_tray_icon(force=True)
+
+    def _tray_battery_changed(self, on):
+        self.settings.setValue("tray_battery", "true" if on else "false")
+        self._set_tray_icon(force=True)
 
     def _theme_changed(self):
         key = self.cb_theme.currentData()
@@ -2603,18 +3558,7 @@ class Main(QMainWindow):
 
     def _autostart_changed(self, on):
         if on:
-            launcher = shutil.which("padlab") or os.path.expanduser("~/.local/bin/padlab")
-            if APPIMAGE:                       # desde un AppImage: el archivo .AppImage, no su carpeta temporal
-                exec_line = f'"{APPIMAGE}" --tray'
-            elif os.path.exists(launcher):
-                exec_line = f'"{launcher}" --tray'
-            else:
-                exec_line = f'"{sys.executable}" "{os.path.abspath(__file__)}" --tray'
-            os.makedirs(os.path.dirname(AUTOSTART_FILE), exist_ok=True)
-            with open(AUTOSTART_FILE, "w") as fh:
-                fh.write("[Desktop Entry]\nType=Application\nName=PadLab\n"
-                         f"Comment={T('Prueba y calibración de mandos (segundo plano)')}\n"
-                         f"Exec={exec_line}\nIcon=padlab\nTerminal=false\nX-GNOME-Autostart-enabled=true\n")
+            write_autostart()
         elif os.path.exists(AUTOSTART_FILE):
             os.remove(AUTOSTART_FILE)
 
@@ -2645,7 +3589,7 @@ class Main(QMainWindow):
         intro = QLabel(T(
             "Convierte tu mando en un <b>mando de Xbox 360 virtual</b>, igual que hace Steam Input pero sin Steam. "
             "Los juegos fuera de Steam, <b>Wine/Proton, Lutris, Heroic, Bottles y emuladores</b> lo ven como un "
-            "mando de Xbox estándar. La calibración y la zona muerta de PadLab se aplican, y la vibración de los "
+            "mando de Xbox estándar. La calibración y la zona muerta de LoroPad se aplican, y la vibración de los "
             "juegos se reenvía a tu mando."))
         intro.setWordWrap(True)
         v.addWidget(intro)
@@ -2660,6 +3604,13 @@ class Main(QMainWindow):
         b.clicked.connect(self._enable_uinput)
         bu.addWidget(b)
         v.addWidget(self.box_uinput)
+
+        self.box_steam = QLabel()
+        self.box_steam.setWordWrap(True)
+        self.box_steam.setTextFormat(Qt.RichText)
+        self.box_steam.setStyleSheet("background:#5c3b00;color:#ffd9a0;padding:8px;border-radius:6px;")
+        self.box_steam.hide()
+        v.addWidget(self.box_steam)
 
         self.lbl_vstate = QLabel()
         self.lbl_vstate.setStyleSheet("font-size:16px;padding:6px;")
@@ -2687,7 +3638,7 @@ class Main(QMainWindow):
         row.addStretch(1)
         v.addLayout(row)
         self.lbl_vgeneric = QLabel(T("⚠ Tu mando es genérico (modo D-input): usa <b>Asignar botones…</b> antes de "
-                                     "activar, para decirle a PadLab qué botón es cada uno."))
+                                     "activar, para decirle a LoroPad qué botón es cada uno."))
         self.lbl_vgeneric.setWordWrap(True)
         self.lbl_vgeneric.setStyleSheet("color:#f67400;")
         v.addWidget(self.lbl_vgeneric)
@@ -2697,12 +3648,13 @@ class Main(QMainWindow):
         self.tbl_map.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.tbl_map.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         v.addWidget(self.tbl_map, 1)
-        note = QLabel(T("PadLab sigue funcionando en segundo plano aunque cierres la ventana (ícono junto al reloj). "
+        note = QLabel(T("LoroPad sigue funcionando en segundo plano aunque cierres la ventana (ícono junto al reloj). "
                         "Si usas Steam al mismo tiempo, desactiva Steam Input para este mando para no tener controles "
                         "duplicados. Los sensores de movimiento (giroscopio) no se copian al mando virtual."))
         note.setWordWrap(True)
         note.setStyleSheet("color:#9aa3ad;")
         v.addWidget(note)
+        self.virtual_tab = w
         self.tabs.addTab(w, T("Xbox virtual"))
 
     def _auto_virtual_changed(self, on):
@@ -2739,7 +3691,7 @@ class Main(QMainWindow):
         if pad.driver == "xpad" and not active:
             self.lbl_vstate.setText(self.lbl_vstate.text() + "<br><span style='font-size:12px;color:#9aa3ad;'>"
                                     + T("Tu mando ya funciona en modo Xbox (X-input); el virtual solo hace falta si "
-                                        "quieres usar la calibración de PadLab o algún juego no lo detecta.")
+                                        "quieres usar la calibración de LoroPad o algún juego no lo detecta.")
                                     + "</span>")
         self.lbl_vgeneric.setVisible(not pad.standard_buttons and pad.key_id not in self.mappings)
         mapping = self._mapping_for(pad)
@@ -2776,6 +3728,9 @@ class Main(QMainWindow):
     def _after_virtual_change(self):
         if self.current:
             self._fill_virtual_tab()
+        if not self.virtuals and self.steam_clash:
+            self.steam_clash = None
+            self._show_steam_clash()
         self._update_tray()
         QTimer.singleShot(800, self._refresh_diag)
 
@@ -2822,7 +3777,7 @@ class Main(QMainWindow):
                 pass
         if not entries:
             return
-        # PadLab ya tiene el mando abierto, así que lo sigue leyendo; los juegos ya no pueden abrirlo.
+        # LoroPad ya tiene el mando abierto, así que lo sigue leyendo; los juegos ya no pueden abrirlo.
         ok, msg = hide_nodes([d for d, _, _ in entries])
         if ok:
             self.hidden[pad.path] = entries
@@ -2836,7 +3791,7 @@ class Main(QMainWindow):
             self._restore_real([self.current])
 
     def _restore_real(self, pads, warn=True):
-        """Devuelve a los juegos los mandos reales que PadLab ocultó: permisos originales y aviso de
+        """Devuelve a los juegos los mandos reales que LoroPad ocultó: permisos originales y aviso de
         "conectado" para que Steam, SDL y Wine lo vuelvan a abrir."""
         pads = [pd for pd in pads if pd.path in self.hidden]
         if not pads:
@@ -2856,7 +3811,7 @@ class Main(QMainWindow):
         return ok
 
     def _persist_hidden(self):
-        """Anota en disco qué mandos están ocultos, para volver a mostrarlos aunque PadLab se cierre de
+        """Anota en disco qué mandos están ocultos, para volver a mostrarlos aunque LoroPad se cierre de
         golpe (cerrar sesión, apagar, pkill): lo hace la próxima vez que se abre, o el desinstalador."""
         entries = [en for path in self.hidden for en in self.hidden[path]]
         try:
@@ -2871,7 +3826,7 @@ class Main(QMainWindow):
             pass
 
     def _restore_leftovers(self):
-        """Al abrir: si la vez anterior PadLab se cerró con un mando oculto, lo vuelve a mostrar."""
+        """Al abrir: si la vez anterior LoroPad se cerró con un mando oculto, lo vuelve a mostrar."""
         entries = []
         try:
             with open(HIDDEN_FILE, encoding="utf-8") as fh:
@@ -2903,6 +3858,7 @@ class Main(QMainWindow):
         if self.quitting:
             return
         self.quitting = True
+        self._stop_watch()
         for vx in list(self.virtuals.values()) + [v for q in self.waiting.values() for v in q]:
             vx.close()
         self.virtuals.clear()
@@ -2914,10 +3870,8 @@ class Main(QMainWindow):
         QApplication.quit()
 
     def _enable_uinput(self):
-        rule = ('# Creado por PadLab: permite al usuario de la sesión crear mandos virtuales\n'
-                'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"\n')
         ok, msg = run_as_root(
-            {UINPUT_RULE: rule, UINPUT_MODULE: "uinput\n"},
+            {UINPUT_RULE: UINPUT_RULE_TEXT, UINPUT_MODULE: "uinput\n"},
             "modprobe uinput && udevadm control --reload-rules && "
             "udevadm trigger --action=change /sys/devices/virtual/misc/uinput")
         if not ok:
@@ -2972,7 +3926,7 @@ class Main(QMainWindow):
             ev.ignore()
             self.hide()
             if self.settings.value("tray_hint_shown", "false") != "true":
-                self.notify(T("PadLab sigue en segundo plano"),
+                self.notify(T("LoroPad sigue en segundo plano"),
                             T("Haz clic en el ícono junto al reloj para abrirlo, o clic derecho → Salir."))
                 self.settings.setValue("tray_hint_shown", "true")
             return
@@ -3005,12 +3959,19 @@ class Main(QMainWindow):
         self.lbl_brand_calib.setStyleSheet("background:#123a5c;color:#d6ecff;padding:8px;border-radius:6px;")
         self.lbl_brand_calib.hide()
         v.addWidget(self.lbl_brand_calib)
+        self.lbl_calib_profile = QLabel()
+        self.lbl_calib_profile.setWordWrap(True)
+        self.lbl_calib_profile.setStyleSheet("background:#123a5c;color:#d6ecff;padding:8px;border-radius:6px;")
+        self.lbl_calib_profile.hide()
+        v.addWidget(self.lbl_calib_profile)
         self.tbl_cal = QTableWidget(0, 7)
         self.tbl_cal.setHorizontalHeaderLabels(
             [T(x) for x in ("Eje", "Mín. medido", "Máx. medido", "Reposo", "Ruido", "Deriva", "Zona muerta actual")])
         self.tbl_cal.verticalHeader().hide()
         self.tbl_cal.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.tbl_cal.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        # el nombre del eje («ABS_X (Stick izquierdo X)») entero aunque la ventana sea angosta
+        self.tbl_cal.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeToContents)
         v.addWidget(self.tbl_cal, 1)
         dz = QHBoxLayout()
         dz.addWidget(QLabel(T("Zona muerta stick izquierdo:")))
@@ -3029,7 +3990,10 @@ class Main(QMainWindow):
         b2.clicked.connect(self._calib_save)
         b3 = QPushButton(T("Restaurar valores originales…"))
         b3.clicked.connect(self._calib_restore)
-        for b in (b1, b2, b3):
+        b4 = QPushButton(T("Guardar para un juego…"))
+        b4.setToolTip(T("Crea un perfil: estos valores se usan solo mientras ese juego está abierto."))
+        b4.clicked.connect(self._profile_new)
+        for b in (b1, b2, b3, b4):
             acts.addWidget(b)
         acts.addStretch(1)
         v.addLayout(acts)
@@ -3186,6 +4150,7 @@ class Main(QMainWindow):
 
     def _calib_apply(self, silent=False):
         pad = self.current
+        self._drop_profile_for(pad)
         try:
             for code, (mn, mx, flat) in self._calib_values().items():
                 pad.dev.set_absinfo(code, min=mn, max=mx, flat=flat)
@@ -3195,6 +4160,7 @@ class Main(QMainWindow):
         pad.refresh_absinfo()
         self._fill_test_tab()
         self._calib_table()
+        self._refresh_profile_ui()
         if not silent:
             self.lbl_calib.setText(T("✔ Calibración aplicada (hasta desconectar el mando)."))
         return True
@@ -3212,7 +4178,7 @@ class Main(QMainWindow):
 
     @staticmethod
     def hwdb_text(calib):
-        lines = ["# Generado por PadLab: calibración de mandos. No editar a mano.", ""]
+        lines = ["# Generado por LoroPad: calibración de mandos. No editar a mano.", ""]
         for key, entry in sorted(calib.items()):
             vid, pid = key.split(":")
             lines.append(f"# {entry.get('name', '')}")
@@ -3245,9 +4211,11 @@ class Main(QMainWindow):
         self.calib = calib
         save_json(CALIB_FILE, calib)
         self.lbl_calib.setText(T("✔ Calibración guardada de forma permanente para este modelo de mando."))
+        QTimer.singleShot(2000, self._reapply_profile)
 
     def _calib_restore(self):
         pad = self.current
+        self._drop_profile_for(pad)
         try:
             for code, ai in pad.original_absinfo.items():
                 pad.dev.set_absinfo(code, min=ai.min, max=ai.max, flat=ai.flat, fuzz=ai.fuzz)
@@ -3262,11 +4230,371 @@ class Main(QMainWindow):
                 return
             self.calib = calib
             save_json(CALIB_FILE, calib)
+            QTimer.singleShot(2000, self._reapply_profile)
             QMessageBox.information(self, APP_NAME, T("Se quitó la calibración guardada.\n"
                                                       "Desconecta y vuelve a conectar el mando para volver a los "
                                                       "valores de fábrica."))
         self._fill_calib_tab()
         self._fill_test_tab()
+        self._refresh_profile_ui()
+
+    # ------------------------------------------------------ perfiles por juego
+    def _build_profiles_tab(self):
+        w = QWidget()
+        v = QVBoxLayout(w)
+        intro = QLabel(T(
+            "Guarda una <b>calibración y zona muerta distinta para cada juego</b>. LoroPad la aplica sola cuando "
+            "abres el juego y vuelve a la tuya cuando lo cierras. Detecta los juegos de <b>Steam</b> (por su "
+            "AppId), <b>Wine/Proton, Lutris, Heroic, Bottles</b> y juegos nativos (por el nombre del ejecutable)."))
+        intro.setWordWrap(True)
+        v.addWidget(intro)
+        self.chk_profiles = QCheckBox(T("Aplicar los perfiles automáticamente al abrir un juego"))
+        self.chk_profiles.setChecked(self.settings.value("profiles_auto", "true") == "true")
+        self.chk_profiles.toggled.connect(self._profiles_auto_changed)
+        v.addWidget(self.chk_profiles)
+        self.lbl_profile_now = QLabel()
+        self.lbl_profile_now.setStyleSheet("font-size:15px;padding:4px;")
+        self.lbl_profile_now.setWordWrap(True)
+        v.addWidget(self.lbl_profile_now)
+        self.tbl_prof = QTableWidget(0, 3)
+        self.tbl_prof.setHorizontalHeaderLabels([T("Juego"), T("Se detecta por"), T("Mandos y zona muerta")])
+        self.tbl_prof.verticalHeader().hide()
+        self.tbl_prof.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_prof.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl_prof.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tbl_prof.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.tbl_prof.itemSelectionChanged.connect(self._profile_buttons)
+        self.tbl_prof.itemDoubleClicked.connect(lambda *_: self._profile_edit())
+        v.addWidget(self.tbl_prof, 1)
+        row = QHBoxLayout()
+        self.btn_pnew = QPushButton(T("Nuevo con la calibración actual…"))
+        self.btn_pnew.setToolTip(T("Usa el recorrido y la zona muerta de la pestaña Calibración para el mando elegido."))
+        self.btn_pnew.clicked.connect(self._profile_new)
+        self.btn_pupdate = QPushButton(T("Poner la calibración actual de este mando"))
+        self.btn_pupdate.clicked.connect(self._profile_update)
+        self.btn_pedit = QPushButton(T("Cambiar nombre o juego…"))
+        self.btn_pedit.clicked.connect(self._profile_edit)
+        self.btn_pdel = QPushButton(T("Quitar"))
+        self.btn_pdel.clicked.connect(self._profile_delete)
+        for b in (self.btn_pnew, self.btn_pupdate, self.btn_pedit, self.btn_pdel):
+            row.addWidget(b)
+        row.addStretch(1)
+        v.addLayout(row)
+        note = QLabel(T("Ajusta el recorrido y la zona muerta en la pestaña <b>Calibración</b> (no hace falta guardarla "
+                        "permanente) y pulsa <b>Guardar para un juego…</b> allí. Un perfil puede tener un ajuste distinto "
+                        "para cada mando. Con el mando Xbox virtual activo, el perfil también se aplica a lo que "
+                        "ven los juegos."))
+        note.setWordWrap(True)
+        note.setStyleSheet("color:#9aa3ad;")
+        v.addWidget(note)
+        self.profiles_tab = w
+        self.tabs.addTab(w, T("Perfiles"))
+        self._refresh_profile_ui()
+
+    def _refresh_profile_ui(self):
+        if not hasattr(self, "tbl_prof"):
+            return
+        prof = self.active_profile
+        if prof:
+            pads = [p.label for path, p in self.pads.items() if path in self.profile_base]
+            self.lbl_profile_now.setText(
+                T("🎯 <b>Perfil activo: {x}</b>", x=html.escape(prof["name"]))
+                + (" — " + html.escape(", ".join(pads)) if pads else
+                   " — " + T("ningún mando conectado tiene ajuste en este perfil")))
+        elif not self.chk_profiles.isChecked():
+            self.lbl_profile_now.setText(T("⏸ Perfiles en pausa: no se aplican al abrir juegos."))
+        else:
+            self.lbl_profile_now.setText(T("⚪ Ningún perfil activo (no hay un juego con perfil abierto)."))
+        sel = self._selected_profile()
+        self.tbl_prof.blockSignals(True)
+        self.tbl_prof.setRowCount(len(self.profiles))
+        for i, p in enumerate(self.profiles):
+            pads = "; ".join(f"{entry.get('name') or key}" + (f" ({profile_deadzones(entry)})"
+                                                              if profile_deadzones(entry) else "")
+                             for key, entry in sorted(p["pads"].items())) or T("— sin mandos —")
+            vals = (("🎯 " if prof and prof["id"] == p["id"] else "") + p["name"],
+                    ", ".join(match_label(m) for m in p["match"]), pads)
+            for j, val in enumerate(vals):
+                item = QTableWidgetItem(val)
+                item.setToolTip(val)                  # el texto entero si la columna lo corta
+                self.tbl_prof.setItem(i, j, item)
+        self.tbl_prof.blockSignals(False)
+        if sel:
+            idx = next((i for i, p in enumerate(self.profiles) if p["id"] == sel["id"]), -1)
+            if idx >= 0:
+                self.tbl_prof.selectRow(idx)
+        self._profile_buttons()
+        if hasattr(self, "lbl_calib_profile"):
+            self.lbl_calib_profile.setVisible(bool(self.current and self.current.path in self.profile_base))
+            if prof:
+                self.lbl_calib_profile.setText(
+                    T("🎯 Ahora se está usando el perfil «{x}» del juego abierto. «Aplicar ahora» lo reemplaza "
+                      "por los valores de abajo hasta que cierres el juego.", x=html.escape(prof["name"])))
+
+    def _selected_profile(self):
+        rows = self.tbl_prof.selectionModel().selectedRows() if hasattr(self, "tbl_prof") else []
+        if rows and rows[0].row() < len(self.profiles):
+            return self.profiles[rows[0].row()]
+        return None
+
+    def _profile_buttons(self):
+        sel = self._selected_profile()
+        has_sticks = bool(self.current and (self.current.left or self.current.right))
+        self.btn_pnew.setEnabled(has_sticks)
+        self.btn_pupdate.setEnabled(bool(sel) and has_sticks)
+        self.btn_pedit.setEnabled(bool(sel))
+        self.btn_pdel.setEnabled(bool(sel))
+
+    def _profiles_auto_changed(self, on):
+        self.settings.setValue("profiles_auto", "true" if on else "false")
+        self._check_profiles(force=True)
+
+    def _save_profiles(self):
+        try:
+            save_profiles(self.profiles)
+        except OSError as ex:
+            QMessageBox.warning(self, APP_NAME, T("No se pudieron guardar los perfiles:") + f"\n{ex}")
+            return False
+        return True
+
+    def _game_choices(self):
+        """Juegos abiertos ahora que se pueden elegir: los de Steam y los .exe (Wine/Proton)."""
+        try:
+            keys = game_keys(running_processes())
+        except OSError:
+            keys = []
+        return [k for k in keys if k.startswith("steam:") or k.endswith(".exe")]
+
+    def _profile_dialog(self, title, name="", match=""):
+        dlg = QDialog(self)
+        dlg.setWindowTitle(title)
+        dlg.setMinimumWidth(460)
+        form = QFormLayout(dlg)
+        cb_game = QComboBox()
+        cb_game.setEditable(True)
+        cb_game.setInsertPolicy(QComboBox.NoInsert)
+        choices = self._game_choices()
+        if match and match not in choices:
+            choices.insert(0, match)
+        for key in choices:
+            cb_game.addItem(match_label(key), key)
+        if match:
+            cb_game.setCurrentIndex(choices.index(match))
+        else:
+            cb_game.setCurrentIndex(-1)
+            cb_game.setEditText("")
+        cb_game.lineEdit().setPlaceholderText(T("eldenring.exe, hl2_linux o el AppId de Steam"))
+        ed_name = QLineEdit(name)
+        ed_name.setPlaceholderText(T("Por ejemplo: Elden Ring"))
+
+        def game_key():
+            i = cb_game.currentIndex()
+            if i >= 0 and cb_game.itemText(i) == cb_game.currentText():
+                return cb_game.itemData(i)
+            return normalize_match(cb_game.currentText())
+
+        def game_picked(i):
+            if i >= 0 and not ed_name.text().strip():
+                label = match_label(cb_game.itemData(i))
+                ed_name.setText(label.split(" · ")[0] if " · " in label else label)
+        cb_game.currentIndexChanged.connect(game_picked)
+        form.addRow(f"<b>{T('Juego')}:</b>", cb_game)
+        hint = QLabel(T("Elige un juego abierto o escribe el nombre del ejecutable. Para un juego de Steam también "
+                        "sirve su AppId (el número que aparece en la dirección de su página en la tienda)."))
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color:#9aa3ad;font-size:12px;")
+        form.addRow(hint)
+        form.addRow(f"<b>{T('Nombre')}:</b>", ed_name)
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        ok = QPushButton(T("Guardar"))
+        ok.setDefault(True)
+        cancel = QPushButton(T("Cancelar"))
+        btns.addWidget(ok)
+        btns.addWidget(cancel)
+        form.addRow(btns)
+        cancel.clicked.connect(dlg.reject)
+
+        def accept():
+            if not game_key():
+                QMessageBox.information(dlg, APP_NAME, T("Elige o escribe el juego."))
+                return
+            dlg.accept()
+        ok.clicked.connect(accept)
+        self.profile_dlg = dlg                # para las pruebas
+        if dlg.exec() != QDialog.Accepted:
+            return None
+        key = game_key()
+        return (ed_name.text().strip() or match_label(key), key)
+
+    def _pad_profile_entry(self, pad):
+        axes = {str(c): list(v) for c, v in self._calib_values().items()}
+        return {"name": pad.label, "axes": axes} if axes else None
+
+    def _profile_new(self):
+        pad = self.current
+        if not pad or not (pad.left or pad.right):
+            return
+        res = self._profile_dialog(T("Guardar calibración para un juego"))
+        if not res:
+            return
+        name, key = res
+        entry = self._pad_profile_entry(pad)
+        if not entry:
+            return
+        prof = next((p for p in self.profiles if key in p["match"]), None)
+        if prof is None:
+            prof = {"id": new_profile_id(self.profiles), "name": name, "match": [key], "enabled": True, "pads": {}}
+            self.profiles.append(prof)
+        else:
+            prof["name"] = name
+        prof["pads"][pad.key_id] = entry
+        if self._save_profiles():
+            self._restart_profile()
+            self.lbl_calib.setText(T("✔ Guardado en el perfil «{x}».", x=html.escape(name)))
+        self._select_profile_row(prof)
+
+    def _profile_update(self):
+        pad, prof = self.current, self._selected_profile()
+        if not pad or not prof:
+            return
+        entry = self._pad_profile_entry(pad)
+        if not entry:
+            return
+        prof["pads"][pad.key_id] = entry
+        if self._save_profiles():
+            self._restart_profile()
+        self._select_profile_row(prof)
+
+    def _profile_edit(self):
+        prof = self._selected_profile()
+        if not prof:
+            return
+        res = self._profile_dialog(T("Cambiar perfil"), prof["name"], prof["match"][0])
+        if not res:
+            return
+        name, key = res
+        other = next((p for p in self.profiles if key in p["match"] and p is not prof), None)
+        if other:
+            QMessageBox.information(self, APP_NAME, T("Ese juego ya tiene el perfil «{x}».", x=other["name"]))
+            return
+        prof["name"] = name
+        prof["match"] = [key] + [m for m in prof["match"][1:] if m != key]
+        if self._save_profiles():
+            self._restart_profile()
+        self._select_profile_row(prof)
+
+    def _profile_delete(self):
+        prof = self._selected_profile()
+        if not prof:
+            return
+        if QMessageBox.question(self, APP_NAME, T("¿Quitar el perfil «{x}»?", x=prof["name"])) != QMessageBox.Yes:
+            return
+        self.profiles = [p for p in self.profiles if p is not prof]
+        if self._save_profiles():
+            self._restart_profile()
+        self._refresh_profile_ui()
+
+    def _select_profile_row(self, prof):
+        self._refresh_profile_ui()
+        idx = next((i for i, p in enumerate(self.profiles) if p is prof), -1)
+        if idx >= 0:
+            self.tbl_prof.selectRow(idx)
+
+    def _restart_profile(self):
+        """Vuelve a mirar qué juego está abierto después de cambiar los perfiles."""
+        self._end_profile()
+        self._check_profiles(force=True)
+
+    def _check_profiles(self, force=False, keys=None):
+        prof = None
+        if self.profiles and self.settings.value("profiles_auto", "true") == "true":
+            if keys is None:
+                keys = game_keys(running_processes())
+            prof = match_profile(self.profiles, keys)
+        new_id = prof["id"] if prof else None
+        cur_id = self.active_profile["id"] if self.active_profile else None
+        if new_id == cur_id and not force:
+            return
+        if self.active_profile:
+            self._end_profile()
+        if prof:
+            self.active_profile = prof
+            applied = [pad.label for pad in list(self.pads.values()) if self._apply_profile_to(pad)]
+            if applied:
+                self.notify(T("Perfil «{x}» aplicado", x=prof["name"]), ", ".join(applied))
+        self._refresh_profile_ui()
+        self._update_tray()
+
+    def _apply_profile_to(self, pad):
+        prof = self.active_profile
+        entry = prof["pads"].get(pad.key_id) if prof else None
+        if not entry or pad.disconnected:
+            return False
+        base = self.profile_base.get(pad.path, {})
+        try:
+            for code_s, (mn, mx, flat) in entry["axes"].items():
+                code = int(code_s)
+                if code not in pad.absinfo:
+                    continue
+                if code not in base:
+                    base[code] = pad.dev.absinfo(code)
+                pad.dev.set_absinfo(code, min=mn, max=mx, flat=flat)
+        except OSError as ex:
+            print(f"LoroPad: no se pudo aplicar el perfil a {pad.label}: {ex}", file=sys.stderr)
+            self._restore_base(pad, base)
+            return False
+        self.profile_base[pad.path] = base
+        self._after_absinfo_change(pad)
+        return True
+
+    def _restore_base(self, pad, base):
+        for code, ai in base.items():
+            try:
+                pad.dev.set_absinfo(code, min=ai.min, max=ai.max, flat=ai.flat, fuzz=ai.fuzz)
+            except OSError:
+                pass
+        self._after_absinfo_change(pad)
+
+    def _end_profile(self):
+        """El juego se cerró (o cambió el perfil): cada mando vuelve a lo que tenía antes."""
+        for path, base in list(self.profile_base.items()):
+            pad = self.pads.get(path)
+            if pad and not pad.disconnected:
+                self._restore_base(pad, base)
+        self.profile_base.clear()
+        self.active_profile = None
+
+    def _drop_profile_for(self, pad):
+        """El usuario aplicó o restauró la calibración a mano: eso manda y no se deshace al cerrar el juego."""
+        self.profile_base.pop(pad.path, None)
+
+    def _reapply_profile(self):
+        """Tras escribir el hwdb, udev vuelve a poner los valores guardados en todos los mandos."""
+        for pad in self.pads.values():
+            if not pad.disconnected:
+                pad.refresh_absinfo()
+        prof = self.active_profile
+        if not prof:
+            return
+        for path in list(self.profile_base):
+            pad = self.pads.get(path)
+            entry = prof["pads"].get(pad.key_id) if pad else None
+            if not entry:
+                continue
+            try:
+                for code_s, (mn, mx, flat) in entry["axes"].items():
+                    if int(code_s) in pad.absinfo:
+                        pad.dev.set_absinfo(int(code_s), min=mn, max=mx, flat=flat)
+            except OSError:
+                pass
+            self._after_absinfo_change(pad)
+
+    def _after_absinfo_change(self, pad):
+        pad.refresh_absinfo()
+        if pad is self.current and hasattr(self, "tbl_cal"):
+            self._fill_test_tab()
+            self._calib_table()
 
     # -------------------------------------------------------- pestaña Información
     def _build_info_tab(self):
@@ -3380,7 +4708,9 @@ class Main(QMainWindow):
             if not (d["is_gamepad"] or d["is_joystick"] or d["js"]):
                 continue
             if d.get("is_virtual"):
-                st = T("🎮 Mando Xbox virtual de PadLab (lo que ven los juegos)")
+                st = T("🎮 Mando Xbox virtual de LoroPad (lo que ven los juegos)")
+            elif is_steam_virtual(d):
+                st = T("🎮 Mando virtual de Steam Input")
             elif any(d["path"] == p for p in self.hidden):
                 st = T("🔒 Mando real oculto a los juegos (se usa el virtual)")
             elif d["suspicious"]:
@@ -3416,7 +4746,7 @@ class Main(QMainWindow):
                                     ) != QMessageBox.Yes:
                 return
         name = d["name"].replace("\\", "\\\\").replace('"', '\\"')
-        rule = (f'# Creado por PadLab: "{d["name"]}" se registraba como mando de juegos\n'
+        rule = (f'# Creado por LoroPad: "{d["name"]}" se registraba como mando de juegos\n'
                 f'SUBSYSTEM=="input", ATTRS{{name}}=="{name}", ENV{{ID_INPUT_JOYSTICK}}=""\n'
                 f'SUBSYSTEM=="input", KERNEL=="js[0-9]*", ATTRS{{name}}=="{name}", MODE="0000", '
                 f'RUN+="/bin/rm -f /dev/input/%k"\n'
@@ -3505,10 +4835,49 @@ def tray_icon(kind="mono"):
     return icon
 
 
+def battery_icon(info):
+    if info and battery_is_low(info):
+        return "🪫"
+    return "🔌" if info and info["status"] == "Charging" else "🔋"
+
+
+def battery_color(percent):
+    return QColor("#da4453") if percent <= BATTERY_LOW else QColor("#f6b400") if percent <= 40 else QColor("#27ae60")
+
+
+def battery_overlay(icon, percent, charging=False):
+    """Ícono con una barrita de batería abajo (verde / amarilla / roja)."""
+    out = QIcon()
+    for size in (16, 22, 24, 32, 48, 64):
+        pm = icon.pixmap(size, size)
+        if pm.isNull():
+            pm = QPixmap(size, size)
+            pm.fill(Qt.transparent)
+        if pm.width() != size:
+            pm = pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.Antialiasing)
+        h = max(4.0, size * 0.22)
+        frame = QRectF(0.5, size - h - 0.5, size - 1.0, h)
+        # Marco gris intermedio: se ve igual sobre paneles claros y oscuros
+        p.setPen(QPen(QColor(128, 128, 128, 230), max(1.0, size / 22)))
+        p.setBrush(QColor(128, 128, 128, 80))
+        p.drawRoundedRect(frame, h / 3, h / 3)
+        inner = frame.adjusted(1.5, 1.5, -1.5, -1.5)
+        pct = max(0, min(100, percent))
+        inner.setWidth(max(2.0, inner.width() * max(pct, 12) / 100))   # con poca carga, igual se ve el rojo
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#3daee9") if charging else battery_color(pct))
+        p.drawRoundedRect(inner, h / 4, h / 4)
+        p.end()
+        out.addPixmap(pm)
+    return out
+
+
 def app_icon():
-    icon = QIcon.fromTheme("padlab")
+    icon = QIcon.fromTheme("loropad")
     if icon.isNull():
-        local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "padlab.svg")
+        local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loropad.svg")
         icon = QIcon(local) if os.path.exists(local) else QIcon.fromTheme("input-gaming")
     return icon
 
@@ -3554,20 +4923,27 @@ def main():
     if "--version" in sys.argv:
         print(f"{APP_NAME} {APP_VERSION}")
         return 0
+    if "--migrar-padlab" in sys.argv:
+        return migrate_from_padlab_cli()
+    if migrate_user_config():                   # PadLab se iniciaba al encender la PC: ahora LoroPad
+        try:
+            write_autostart()
+        except OSError:
+            pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
     app.setApplicationVersion(APP_VERSION)
-    app.setDesktopFileName("padlab")
+    app.setDesktopFileName("loropad")
     app.setWindowIcon(app_icon())
 
-    # instancia única: si PadLab ya está abierto (por ejemplo en la bandeja), se muestra ese y se sale
+    # instancia única: si LoroPad ya está abierto (por ejemplo en la bandeja), se muestra ese y se sale
     probe = QLocalSocket()
     probe.connectToServer(SERVER_NAME)
     if probe.waitForConnected(300):
         probe.disconnectFromServer()
         return
 
-    settings = QSettings("padlab", "padlab")
+    settings = QSettings("loropad", "loropad")
     lang = settings.value("lang", "auto")
     LANG = lang if lang in ("es", "en") else ("es" if QLocale.system().name().startswith("es") else "en")
     tr = QTranslator(app)                       # botones estándar de Qt (Sí/No, Cancelar…)
@@ -3586,4 +4962,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

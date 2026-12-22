@@ -1,0 +1,37 @@
+# Maintainer: Mbejutactico <https://github.com/Mbejutactico>
+# Plantilla: el flujo de Release de GitHub completa la versión y el SHA-256 y publica el PKGBUILD
+# con cada release. Para AUR: ver docs/RELEASING.md («Publicar en AUR»).
+pkgname=loropad
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc="Test, calibrate and troubleshoot game controllers, with a virtual Xbox pad (formerly PadLab)"
+arch=('any')
+url="https://github.com/Mbejutactico/loropad-linux"
+license=('MIT')
+depends=('python' 'pyside6' 'python-evdev' 'polkit')
+source=("loropad-linux-$pkgver.tar.gz::$url/releases/download/v$pkgver/loropad-linux-$pkgver.tar.gz")
+sha256sums=('@SHA256@')
+
+package() {
+  cd "loropad-linux-$pkgver"
+  install -Dm644 loropad.py loropad-helper io.github.mbejutactico.loropad.policy loropad.svg zeus.jpg \
+    -t "$pkgdir/usr/share/loropad/"
+  install -Dm644 loropad.svg "$pkgdir/usr/share/icons/hicolor/scalable/apps/loropad.svg"
+  install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+  install -dm755 "$pkgdir/usr/bin" "$pkgdir/usr/share/applications"
+  printf '#!/bin/sh\nexec /usr/bin/python3 /usr/share/loropad/loropad.py "$@"\n' > "$pkgdir/usr/bin/loropad"
+  chmod 755 "$pkgdir/usr/bin/loropad"
+  cat > "$pkgdir/usr/share/applications/loropad.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=LoroPad
+GenericName=Prueba de mandos
+Comment=Probar, calibrar y diagnosticar mandos de juego
+Exec=loropad
+Icon=loropad
+Terminal=false
+Categories=Game;Utility;Settings;HardwareSettings;
+Keywords=gamepad;joystick;mando;control;controller;xbox;playstation;dualsense;nintendo;calibrar;padlab;
+StartupWMClass=loropad
+DESKTOP
+}
