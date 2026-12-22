@@ -2,7 +2,9 @@
 Usan un /proc, un /sys y mandos de mentira: no hace falta pantalla, Steam ni un mando conectado.
 Uso: python -m pytest tests/"""
 import json
+import random
 import time
+from collections import deque
 import os
 import sys
 
@@ -1088,3 +1090,260 @@ def esperar_que(cond, timeout=3.0):
             return True
         time.sleep(0.02)
     return bool(cond())
+
+
+# ================================================================ rendimiento (0.3.1)
+# La pestaña Prueba solo se dibuja cuando alguien la ve, los botones solo cambian de estilo cuando cambian, y la
+# frecuencia de reporte se calcula con el último segundo. Todo lo demás (mando virtual, calibración, perfiles,
+# Zeus) tiene que seguir recibiendo cada reporte del mando.
+
+def procesar(ms=0):
+    from PySide6.QtWidgets import QApplication
+    fin = time.monotonic() + ms / 1000
+    QApplication.processEvents()
+    while time.monotonic() < fin:
+        QApplication.processEvents()
+        time.sleep(0.005)
+
+
+def reporte(pad, values=None):
+    """Un reporte del mando, como lo procesa Pad._read (sin pasar por el kernel)."""
+    pad.abs.update(values or {})
+    pad.syn_times.append(time.time())
+    pad.dirty = True
+    for cb in list(pad.listeners):
+        cb(pad)
+
+
+# ---------------------------------------------------------------- frecuencia de reporte
+def report_rate_anterior(times):
+    """Cómo se calculaba hasta la 0.3.0 (recorriendo todo el historial)."""
+    if len(times) < 5:
+        return None
+    now = times[-1]
+    if time.time() - now > 0.5:
+        return None
+    recent = [t for t in times if now - t <= 1.0]
+    if len(recent) < 5:
+        return None
+    span = recent[-1] - recent[0]
+    return (len(recent) - 1) / span if span > 0 else None
+
+
+class Tiempos:
+    report_rate = loropad.Pad.report_rate
+
+    def __init__(self, times):
+        self.syn_times = deque(times, maxlen=2000)
+
+
+def test_frecuencia_igual_que_antes_con_miles_de_casos():
+    rng = random.Random(1234)
+    for caso in range(3000):
+        now = time.time() - rng.choice([0, 0, 0.1, 0.49, 0.51, 2])
+        hz = rng.choice([30, 60, 125, 250, 500, 1000, 8000])
+        n = rng.randint(0, 2500)
+        times, t = [], now
+        for _ in range(n):
+            times.append(t)
+            t -= rng.uniform(0.2, 1.8) / hz * (50 if rng.random() < 0.01 else 1)   # a veces una pausa larga
+        times.reverse()
+        d = deque(times, maxlen=2000)
+        esperado, nuevo = report_rate_anterior(d), Tiempos(d).report_rate()
+        assert (esperado is None) == (nuevo is None), caso
+        if esperado is not None:
+            assert abs(esperado - nuevo) < 1e-6 * max(1.0, esperado), caso
+
+
+def test_frecuencia_casos_borde():
+    now = time.time()
+    assert Tiempos([]).report_rate() is None
+    assert Tiempos([now] * 4).report_rate() is None                     # menos de 5 reportes
+    assert Tiempos([now] * 6).report_rate() is None                     # todos en el mismo instante
+    assert Tiempos([now - 1 + i * 0.25 for i in range(5)]).report_rate() == pytest.approx(4.0)   # justo 1 s: cuenta
+    assert Tiempos([now - 2 + i * 0.1 for i in range(10)]).report_rate() is None   # el último es de hace 1,1 s
+    viejo = [now - 10 + i * 0.001 for i in range(1500)]                 # una ráfaga vieja y una nueva
+    nuevo = [now - 0.5 + i * 0.004 for i in range(126)]
+    assert Tiempos(viejo + nuevo).report_rate() == pytest.approx(report_rate_anterior(deque(viejo + nuevo, maxlen=2000)))
+
+
+# ---------------------------------------------------------------- dibujar solo cuando alguien mira
+def test_dibuja_solo_en_la_pestana_prueba(win):
+    conectar(win)
+    win.tabs.setCurrentIndex(0)
+    procesar()
+    assert win.ui_timer.isActive()
+    for i in range(1, win.tabs.count()):
+        if win.tabs.isTabEnabled(i):
+            win.tabs.setCurrentIndex(i)
+            procesar()
+            assert not win.ui_timer.isActive(), win.tabs.tabText(i)
+    win.tabs.setCurrentIndex(0)
+    procesar()
+    assert win.ui_timer.isActive()
+
+
+def test_oculta_o_minimizada_no_dibuja(win):
+    from PySide6.QtCore import Qt
+    conectar(win)
+    win.tabs.setCurrentIndex(0)
+    procesar()
+    assert win.ui_timer.isActive()
+    win.hide()                                              # cerrar la ventana: queda junto al reloj
+    procesar()
+    assert not win.ui_timer.isActive()
+    win.show()
+    procesar()
+    assert win.ui_timer.isActive()
+    win.setWindowState(Qt.WindowMinimized)
+    procesar()
+    assert win.isMinimized() and not win.ui_timer.isActive()
+    win.setWindowState(Qt.WindowNoState)
+    procesar()
+    assert not win.isMinimized() and win.ui_timer.isActive()
+
+
+def test_cerrar_la_ventana_con_bandeja_deja_de_dibujar(win):
+    conectar(win)
+    win.tabs.setCurrentIndex(0)
+    procesar()
+    win.settings.setValue("background", "true")
+    win.close()                                             # con bandeja: se oculta, sigue funcionando
+    procesar()
+    assert not win.isVisible() and not win.ui_timer.isActive()
+    assert win.scan_timer.isActive() and win.watch_timer.isActive()   # sigue viendo mandos, juegos y batería
+
+
+def test_al_volver_muestra_lo_ultimo_enseguida(win):
+    pad = conectar(win)
+    win.tabs.setCurrentIndex(0)
+    procesar(60)
+    row = win.axis_rows[e.ABS_X]
+    win.tabs.setCurrentIndex(3)                             # Perfiles
+    procesar()
+    reporte(pad, {e.ABS_X: 12345})
+    procesar(100)
+    assert win.tbl_axes.item(row, 2).text() != "12345"      # nadie mira: no se dibujó
+    win.tabs.setCurrentIndex(0)                             # al volver, sin esperar la próxima vuelta
+    assert win.tbl_axes.item(row, 2).text() == "12345"
+    win.hide()
+    procesar()
+    pad.abs[e.ABS_X] = -777
+    pad.dirty = True
+    win.show()
+    assert win.tbl_axes.item(row, 2).text() == "-777"
+
+
+def test_mientras_tanto_se_sigue_actualizando_cada_vuelta(win):
+    pad = conectar(win)
+    win.tabs.setCurrentIndex(0)
+    procesar(50)
+    row = win.axis_rows[e.ABS_Y]
+    for v in (100, -200, 300):
+        pad.abs[e.ABS_Y] = v
+        pad.dirty = True
+        procesar(60)                                        # una vuelta son 16 ms
+        assert win.tbl_axes.item(row, 2).text() == str(v)
+
+
+def test_calibracion_funciona_aunque_cambies_de_pestana(win):
+    pad = conectar(win)
+    cal = win.tabs.indexOf(win.need_pad[1])                 # Calibración
+    win.tabs.setCurrentIndex(cal)
+    procesar()
+    assert not win.ui_timer.isActive()                      # sin calibrar no hay nada que dibujar ahí
+    win._calib_start("rest", 1.0)
+    assert win.ui_timer.isActive()                          # el conteo regresivo se dibuja
+    procesar(150)
+    assert " s" in win.lbl_calib.text()
+    win.tabs.setCurrentIndex(3)                             # te vas a otra pestaña en medio de la medición
+    procesar()
+    assert not win.ui_timer.isActive()
+    for i in range(20):                                     # el mando sigue mandando: se toman las muestras
+        reporte(pad, {e.ABS_X: 40 if i % 2 else -40})
+    assert len(win.calib_state["samples"][e.ABS_X]) == 21  # la inicial y las 20
+    procesar(1200)                                          # termina sola
+    assert win.calib_state is None
+    assert "Reposo medido" in win.lbl_calib.text()
+    assert win.cal[e.ABS_X]["noise"] == pytest.approx(40, abs=1)
+    win.tabs.setCurrentIndex(cal)
+    procesar()
+    assert not win.ui_timer.isActive()                      # ya terminó: no hay conteo que dibujar
+
+
+def test_el_mando_virtual_recibe_todo_con_la_ventana_oculta(win):
+    pad = conectar(win)
+    recibidos = []
+    pad.listeners.append(lambda p: recibidos.append(p.abs.get(e.ABS_X)))   # como el mando virtual (on_report)
+    win.hide()
+    procesar()
+    assert not win.ui_timer.isActive()
+    for v in range(50):
+        reporte(pad, {e.ABS_X: v})
+    assert recibidos == list(range(50))                     # cada reporte llega al instante, en orden    # cada reporte llega al instante
+
+
+# ---------------------------------------------------------------- botones: estilo solo si cambia
+def test_botones_cambian_de_estilo_solo_cuando_cambian(win, monkeypatch):
+    from PySide6.QtWidgets import QLabel
+    pad = conectar(win)
+    win.tabs.setCurrentIndex(0)
+    procesar(50)
+    chips = set(win.btn_labels.values())
+    assert len(chips) >= 10
+    llamadas = []
+    orig = QLabel.setStyleSheet
+
+    def contar(self, css):
+        if self in chips:
+            llamadas.append((self, css))
+        return orig(self, css)
+    monkeypatch.setattr(QLabel, "setStyleSheet", contar)
+    win._paint_buttons()
+    assert llamadas == []                                   # nada cambió: nada que tocar
+    pad.pressed.add(e.BTN_SOUTH)
+    win._paint_buttons()
+    assert llamadas == [(win.btn_labels[e.BTN_SOUTH], win._chip_css(True))]
+    win._paint_buttons()
+    assert len(llamadas) == 1
+    pad.pressed.discard(e.BTN_SOUTH)
+    win._paint_buttons()
+    assert llamadas[-1] == (win.btn_labels[e.BTN_SOUTH], win._chip_css(False)) and len(llamadas) == 2
+    for code, w in win.btn_labels.items():                  # lo que se ve es lo correcto
+        assert w.styleSheet() == win._chip_css(code in pad.pressed)
+
+
+def test_botones_al_cambiar_el_tema(win):
+    from PySide6.QtGui import QColor, QPalette
+    pad = conectar(win)
+    win.tabs.setCurrentIndex(0)
+    procesar(50)
+    pad.pressed.add(e.BTN_EAST)
+    win._paint_buttons()
+    claro = win.palette()
+    oscuro = QPalette(claro)
+    dark = claro.color(QPalette.Window).lightness() >= 128
+    oscuro.setColor(QPalette.Window, QColor("#202326") if dark else QColor("#eff0f1"))
+    win.setPalette(oscuro)                                  # el escritorio pasó a oscuro (o a claro)
+    win._paint_buttons()
+    for code, w in win.btn_labels.items():
+        assert w.styleSheet() == win._chip_css(code in pad.pressed)
+    win.setPalette(claro)
+    win._paint_buttons()
+    for code, w in win.btn_labels.items():
+        assert w.styleSheet() == win._chip_css(code in pad.pressed)
+
+
+def test_botones_nuevos_al_cambiar_de_mando(win):
+    a = conectar(win, 7)
+    b = conectar(win, 8, name="DualSense Wireless Controller", vid=0x054C, pid=0x0CE6)
+    win.tabs.setCurrentIndex(0)
+    for pad in (a, b, a):
+        win._select(win.cb_pad.findData(pad.path))
+        procesar(40)
+        pad.pressed = {e.BTN_SOUTH}
+        pad.dirty = True
+        procesar(60)
+        for code, w in win.btn_labels.items():              # las etiquetas nuevas también se pintan bien
+            assert w.styleSheet() == win._chip_css(code in pad.pressed)
+        pad.pressed = set()

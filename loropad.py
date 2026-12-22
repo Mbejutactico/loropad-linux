@@ -31,8 +31,8 @@ except ImportError:  # pragma: no cover
     print("Falta python-evdev. Instálalo (Arch: python-evdev · Debian/Ubuntu: python3-evdev).")
     sys.exit(1)
 
-from PySide6.QtCore import (QEventLoop, QLibraryInfo, QLocale, QPointF, QProcess, QRectF, QSettings, QSocketNotifier, Qt,
-                            QTimer, QTranslator, QUrl, Signal)
+from PySide6.QtCore import (QEvent, QEventLoop, QLibraryInfo, QLocale, QPointF, QProcess, QRectF, QSettings,
+                            QSocketNotifier, Qt, QTimer, QTranslator, QUrl, Signal)
 from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter,
                            QPainterPath, QPalette, QPen, QPixmap, QRadialGradient)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "LoroPad"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.1"
 APP_URL = "https://github.com/Mbejutactico/loropad-linux"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "loropad")
 CALIB_FILE = os.path.join(CONF_DIR, "calibration.json")
@@ -1466,16 +1466,24 @@ class Pad:
         return (x, y)
 
     def report_rate(self):
-        if len(self.syn_times) < 5:
+        times = self.syn_times
+        if len(times) < 5:
             return None
-        now = self.syn_times[-1]
+        now = times[-1]
         if time.time() - now > 0.5:
             return None
-        recent = [t for t in self.syn_times if now - t <= 1.0]
-        if len(recent) < 5:
+        # Solo el último segundo, recorriendo desde el final (antes se recorrían los 2000 guardados, 60 veces
+        # por segundo). Los reportes llegan en orden, así que al primero más viejo que 1 s se puede parar.
+        count, first = 0, now
+        for t in reversed(times):
+            if now - t > 1.0:
+                break
+            count += 1
+            first = t
+        if count < 5:
             return None
-        span = recent[-1] - recent[0]
-        return (len(recent) - 1) / span if span > 0 else None
+        span = now - first
+        return (count - 1) / span if span > 0 else None
 
     # --- vibración ---
     def rumble(self, strong, weak, ms=900):
@@ -2655,14 +2663,18 @@ class Main(QMainWindow):
         self._start_server()
         self.setCentralWidget(root)
 
+        # Dibuja la pestaña Prueba 60 veces por segundo, pero solo cuando alguien la ve (ver _sync_ui_timer):
+        # con la ventana oculta o en otra pestaña no hace falta, y jugando se ahorra CPU. El mando virtual,
+        # la calibración, los perfiles y Zeus no dependen de esto: reciben cada reporte del mando al instante.
+        self.calib_state = None
         self.ui_timer = QTimer(self, interval=16, timeout=self._tick)
-        self.ui_timer.start()
+        self.tabs.currentChanged.connect(self._sync_ui_timer)
         self.scan_timer = QTimer(self, interval=1500, timeout=self.scan)
         self.scan_timer.start()
         self.watch_timer = QTimer(self, interval=3000, timeout=self._watch)   # juegos, Steam y batería
         self.watch_timer.start()
-        self.calib_state = None
         self.axis_rows, self.btn_labels = {}, {}
+        self._chips_painted = {}
         self._rebuild_combo()
         self.scan()
         self.update_result.connect(self._on_update_result)
@@ -2964,6 +2976,7 @@ class Main(QMainWindow):
                 item.widget().hide()            # que no quede dibujada hasta que Qt la borre
                 item.widget().deleteLater()
         self.btn_labels = {}
+        self._chips_painted = {}
         lab = labels(self.names())
         for i, code in enumerate(pad.keys):
             role = pad.code_role.get(code)
@@ -2986,9 +2999,13 @@ class Main(QMainWindow):
         self._paint_buttons()
 
     def _paint_buttons(self):
+        dark = self.palette().color(QPalette.Window).lightness() < 128
+        painted = self._chips_painted
         for code, w in self.btn_labels.items():
-            on = code in self.current.pressed
-            w.setStyleSheet(self._chip_css(on))
+            state = (code in self.current.pressed, dark)
+            if painted.get(w) != state:             # también si cambió el tema (claro u oscuro)
+                painted[w] = state
+                w.setStyleSheet(self._chip_css(state[0]))
 
     def _rumble(self, strong, weak):
         try:
@@ -3921,6 +3938,37 @@ class Main(QMainWindow):
         self._fill_test_tab()
         self._fill_virtual_tab()
 
+    def _ui_wanted(self):
+        """¿Alguien está mirando lo que dibuja _tick? (la pestaña Prueba, o el conteo de la calibración)"""
+        if not self.isVisible() or self.isMinimized():
+            return False
+        current = self.tabs.currentWidget()
+        calib_tab = self.need_pad[1]                     # Calibración
+        return current is self.test_stack or (current is calib_tab and self.calib_state is not None)
+
+    def _sync_ui_timer(self, *_):
+        if self._ui_wanted():
+            if not self.ui_timer.isActive():
+                if self.current:
+                    self.current.dirty = True       # lo que cambió mientras no se dibujaba se muestra enseguida
+                self.ui_timer.start()
+                self._tick()
+        elif self.ui_timer.isActive():
+            self.ui_timer.stop()
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._sync_ui_timer()
+
+    def hideEvent(self, ev):
+        super().hideEvent(ev)
+        self._sync_ui_timer()
+
+    def changeEvent(self, ev):
+        super().changeEvent(ev)
+        if ev.type() == QEvent.WindowStateChange:        # minimizada o de vuelta
+            self._sync_ui_timer()
+
     def closeEvent(self, ev):
         if not self.quitting and self.tray and self.settings.value("background", "true") == "true":
             ev.ignore()
@@ -4087,6 +4135,7 @@ class Main(QMainWindow):
         self.btn_rest.setEnabled(False)
         self.btn_range.setEnabled(False)
         self._calib_progress()
+        self._sync_ui_timer()                   # el conteo regresivo se dibuja en cada vuelta
         QTimer.singleShot(int(secs * 1000) + 50, self._calib_end)
 
     def _calib_progress(self):
@@ -4098,6 +4147,7 @@ class Main(QMainWindow):
     def _calib_end(self):
         st, pad = self.calib_state, self.current
         self.calib_state = None
+        self._sync_ui_timer()
         if pad and self._calib_listener in pad.listeners:
             pad.listeners.remove(self._calib_listener)
         self.btn_rest.setEnabled(True)
