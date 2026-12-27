@@ -1489,9 +1489,12 @@ def test_explica_en_la_ventana(win):
     assert "modo Switch" in win.lbl_batt.toolTip() and "No informada" in win.lbl_batt.accessibleName()
     texto = win.info_labels["Batería"].text()
     assert texto.startswith("No informada por el mando.") and "modo Switch" in texto
-    from PySide6.QtCore import Qt
-    from PySide6.QtTest import QTest
-    QTest.mouseClick(win.lbl_batt, Qt.LeftButton)                          # el clic lleva a la explicación
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent                                  # sin QtTest: hay distros que lo separan
+    centro = QPointF(win.lbl_batt.rect().center())
+    for tipo, botones in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
+        win.lbl_batt.event(QMouseEvent(tipo, centro, win.lbl_batt.mapToGlobal(centro), Qt.LeftButton, botones,
+                                       Qt.NoModifier))                     # el clic lleva a la explicación
     assert win.tabs.currentWidget() is win.info_tab
     assert "No informada por el mando" in win.batt_actions[0].text()       # y también junto al reloj
 
@@ -1748,3 +1751,26 @@ def test_gamesir_en_el_mando_virtual(win, gamesir):
 def test_gamesir_se_pueden_elegir_los_numeros(win, gamesir):
     win.cb_names.setCurrentIndex(win.cb_names.findData("generic"))
     assert win.names() == "generic"
+
+
+def test_icono_sin_lector_de_svg(win, monkeypatch):
+    """En Arch, qt6-svg viene aparte: sin él, el ícono a color y el de la ventana salían vacíos."""
+    from PySide6.QtGui import QIcon
+
+    class SinSvg(QIcon):
+        def __init__(self, *_a):
+            super().__init__()                                             # un SVG que Qt no sabe leer
+
+        @staticmethod
+        def fromTheme(*_a):
+            return QIcon()
+
+    dibujada = loropad.tray_icon("mono")
+    monkeypatch.setattr(loropad, "QIcon", SinSvg)
+    monkeypatch.setattr(loropad, "tray_icon", lambda kind="mono": dibujada)
+    assert not loropad.app_icon().pixmap(64, 64).isNull()
+
+
+def test_el_paquete_de_arch_pide_el_lector_de_svg():
+    with open(os.path.join(ROOT, "packaging", "aur", "PKGBUILD.in"), encoding="utf-8") as f:
+        assert "'qt6-svg'" in f.read()

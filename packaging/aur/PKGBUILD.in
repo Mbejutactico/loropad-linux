@@ -8,7 +8,7 @@ pkgdesc="Test, calibrate and troubleshoot game controllers, with a virtual Xbox 
 arch=('any')
 url="https://github.com/Mbejutactico/loropad-linux"
 license=('MIT')
-depends=('python' 'pyside6' 'python-evdev' 'polkit')
+depends=('python' 'pyside6' 'qt6-svg' 'python-evdev' 'polkit')
 source=("loropad-linux-$pkgver.tar.gz::$url/releases/download/v$pkgver/loropad-linux-$pkgver.tar.gz")
 sha256sums=('@SHA256@')
 

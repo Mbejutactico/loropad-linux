@@ -5220,6 +5220,8 @@ def app_icon():
     if icon.isNull():
         local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "loropad.svg")
         icon = QIcon(local) if os.path.exists(local) else QIcon.fromTheme("input-gaming")
+    if icon.pixmap(64, 64).isNull():          # Qt sin el lector de SVG (en Arch viene aparte: qt6-svg)
+        return tray_icon("mono")
     return icon
 
 

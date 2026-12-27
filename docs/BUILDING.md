@@ -6,7 +6,7 @@ LoroPad es un solo archivo de Python (`loropad.py`) que usa **PySide6** (Qt 6) y
 
 | Distro | Dependencias |
 |---|---|
-| Arch, CachyOS, Manjaro | `sudo pacman -S pyside6 python-evdev` |
+| Arch, CachyOS, Manjaro | `sudo pacman -S pyside6 qt6-svg python-evdev` |
 | Fedora | `sudo dnf install python3-pyside6 python3-evdev` |
 | openSUSE | `sudo zypper install python3-pyside6 python3-evdev` |
 | Ubuntu, Debian, Mint | Si la distro no trae PySide6: `python3 -m venv .venv && .venv/bin/pip install PySide6-Essentials evdev` (es lo que hace `install.sh`) |

@@ -31,9 +31,11 @@ deps_ok() { pick_python >/dev/null; }
 
 if ! deps_ok; then
   info "Instalando dependencias (PySide6 y python-evdev)..."
-  if   command -v pacman  >/dev/null; then sudo pacman -S --needed --noconfirm pyside6 python-evdev || true
+  if   command -v pacman  >/dev/null; then sudo pacman -S --needed --noconfirm pyside6 qt6-svg python-evdev || true
   elif command -v apt-get >/dev/null; then sudo apt-get install -y python3-evdev python3-pyside6.qtwidgets \
                                              python3-pyside6.qtgui python3-pyside6.qtcore python3-pyside6.qtnetwork || true
+       # el lector de SVG (el ícono de la app) cambia de nombre según la versión de la distro
+       sudo apt-get install -y qt6-svg-plugins || sudo apt-get install -y libqt6svg6 || true
   elif command -v dnf     >/dev/null; then sudo dnf install -y python3-pyside6 python3-evdev || true
   elif command -v zypper  >/dev/null; then sudo zypper --non-interactive install python3-pyside6 python3-evdev || true
   fi
