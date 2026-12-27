@@ -126,12 +126,14 @@ def auto_draw_family(pad_name, family):
     return "nintendo" if is_gulikit(pad_name) else family
 
 
-def auto_names(pad_name, family, driver=""):
+def auto_names(pad_name, family, driver="", layout=None):
     """Nombres según la marca. Un GuliKit en modo PC/Xbox envía cada botón según su LETRA (la X del mando
     llega como la X de Xbox): se usan sus letras con L, R, ZL, ZR. En modo Switch (driver de Nintendo)
     el sistema ya los ordena como un mando de Nintendo."""
     if is_gulikit(pad_name) and driver not in ("nintendo", "hid-nintendo"):
         return "lr"
+    if layout == "android" and family == "generic":
+        return "xbox"                                  # ese formato manda letras: mejor A B X Y que 1 2 3 4
     return family if family in LABELS else "generic"
 
 
@@ -166,11 +168,21 @@ BT_HID_ROLE_CODES = dict(south=e.BTN_SOUTH, east=e.BTN_EAST, west=e.BTN_C, north
                          thumbl=e.BTN_TL2, thumbr=e.BTN_TR2, mode=e.KEY_MENU)
 
 
-def button_layout(vid, family, keys):
-    """'bt-hid' si el mando usa la numeración en orden de arriba; None si usa la estándar."""
+# El formato de mando de Android por HID genérico: gatillos en BRAKE / GAS y stick derecho en Z / RZ. Lo usan
+# los GameSir, los 8BitDo (modo D-input), los Xbox por Bluetooth sin xpadneo, Stadia, Luna… Mandan X e Y según
+# la LETRA, igual que xpad: así están los 98 mandos de Linux con ese formato en la base de datos de SDL.
+ANDROID_AXES = {e.ABS_GAS, e.ABS_BRAKE, e.ABS_Z, e.ABS_RZ}
+POSITION_DRIVERS = ("nintendo", "hid-nintendo", "playstation", "sony")     # estos ordenan por posición
+
+
+def button_layout(vid, family, keys, axes=(), driver=""):
+    """'bt-hid' si el mando usa la numeración en orden de arriba; 'android' si usa el formato de Android;
+    None si usa la estándar."""
     if (vid == 0x045E or family == "xbox") and e.BTN_C in keys and e.BTN_Z in keys \
             and e.BTN_THUMBL not in keys:
         return "bt-hid"
+    if ANDROID_AXES <= set(axes) and e.BTN_SOUTH in keys and e.BTN_THUMBL in keys and driver not in POSITION_DRIVERS:
+        return "android"
     return None
 
 GAMEPAD_BTN_RANGE = range(0x120, 0x140)        # BTN_JOYSTICK (0x120) … BTN_THUMBR (0x13e)
@@ -1052,6 +1064,8 @@ def detect_family(vid, name, driver):
         return "playstation"
     if driver == "nintendo" or vid == 0x057E or any(k in n for k in ("pro controller", "joy-con", "nintendo")):
         return "nintendo"
+    if vid == 0x3537:                                  # GameSir: forma y letras de Xbox, en cualquiera de sus modos
+        return "xbox"
     return "generic"
 
 
@@ -1404,14 +1418,15 @@ class Pad:
         self.bus = self.dev.info.bustype
         self.driver = sys_driver(self.event)
         self.auto_family = detect_family(self.vid, self.name, self.driver)
-        self.letter_names = self.driver in LETTER_ORDER_DRIVERS
         caps = self.dev.capabilities(absinfo=True)
         self.keys = sorted(caps.get(e.EV_KEY, []))
-        self.layout = button_layout(self.vid, self.auto_family, self.keys)
+        self.layout = button_layout(self.vid, self.auto_family, self.keys,
+                                    [code for code, _ai in caps.get(e.EV_ABS, [])], self.driver)
+        self.letter_names = self.driver in LETTER_ORDER_DRIVERS or self.layout == "android"
         if self.layout == "bt-hid":
             self.base_role_codes = {r: c for r, c in BT_HID_ROLE_CODES.items() if c in self.keys}
         else:
-            self.base_role_codes = role_codes_for(self.driver)
+            self.base_role_codes = dict(XPAD_ROLE_CODES) if self.letter_names else role_codes_for(self.driver)
         self.custom_map = False
         self.set_role_codes(self.base_role_codes)
         self.absinfo = {code: ai for code, ai in caps.get(e.EV_ABS, [])}
@@ -2951,7 +2966,8 @@ class Main(QMainWindow):
         if sel and sel != "auto" and sel in LABELS:
             return sel
         pad = self.current
-        return auto_names(pad.name if pad else "", self.family(), pad.driver if pad else "")
+        return auto_names(pad.name if pad else "", self.family(), pad.driver if pad else "",
+                          pad.layout if pad else None)
 
     def _names_changed(self):
         pad = self.current

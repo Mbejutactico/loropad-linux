@@ -8,6 +8,9 @@ La lista de mandos probados está en el [README](../README.md#-mandos-probados--
 
 **Mandos tipo Xbox por Bluetooth con botones "en orden"** (GuliKit XW, Xbox con firmware viejo). Llegan por el driver HID genérico con los botones numerados en orden: X = `BTN_C`, LB = `BTN_WEST`, RB = `BTN_Z`, Vista/Menú = `BTN_TL`/`BTN_TR`, L3/R3 = `BTN_TL2`/`BTN_TR2`, Xbox = `KEY_MENU`. Gatillos en `ABS_Z`/`ABS_RZ` (0–1023). LoroPad los reconoce porque tienen `BTN_C` y `BTN_Z` pero no `BTN_THUMBL`. Si algún modelo difiere, **Asignar botones** lo corrige. (#1)
 
+**Mandos con el formato de Android** (GameSir T4n Lite / Nova Lite `3537:1041`, 8BitDo en modo D-input, Xbox por Bluetooth sin `xpadneo`, Stadia, Luna…). Llegan por el driver HID genérico, con los gatillos en `ABS_BRAKE`/`ABS_GAS` y el stick derecho en `ABS_Z`/`ABS_RZ`. También mandan X e Y según la **letra** (X = `BTN_X`/`BTN_NORTH`, Y = `BTN_Y`/`BTN_WEST`). LoroPad los reconoce por esos ejes desde la 0.3.2; antes mostraba X e Y al revés, también en el mando Xbox virtual.
+- **GameSir con receptor USB:** manteniendo *View + Menu* cambia entre el modo Android (`3537:1041`, «Zikway HID gamepad», sin vibración en Linux) y el modo Xbox (`3537:1040`, driver `xpad`). Por el receptor no se informa la batería.
+
 **GuliKit (KingKong 2 Pro, etc.).**
 - En modo PC/Xbox envían cada botón según su letra; la distribución física es tipo Nintendo (X arriba, Y izquierda, A derecha, B abajo). LoroPad usa el dibujo tipo Nintendo con los nombres *A B X Y + L, R, ZL, ZR*, cada letra en su lugar.
 - El KingKong 2 Pro por Bluetooth se anuncia como **«GuliKit Controller XW»** con VID:PID de Microsoft (`045E:02E0`). El sistema no informa ningún otro dato del modelo, así que se puede renombrar en *Información → Cambiar nombre…* (se guarda por MAC). (#2)

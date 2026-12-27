@@ -1699,3 +1699,52 @@ def test_sin_tipografia_de_emojis(win, monkeypatch):
     assert win.lbl_batt.text() == "Batería 80 %"
     monkeypatch.setattr(loropad, "_HAS_EMOJI", [])
     assert loropad.has_emoji() in (True, False) and len(loropad._HAS_EMOJI) == 1
+
+
+# ---------------------------------------------------------------- mandos con el formato de Android (0.3.2)
+class GameSirDev(FakeDev):
+    """Un GameSir T4n Lite con su receptor USB, tal como lo mostró LoroPad en la PC del usuario."""
+    def __init__(self, path):
+        super().__init__(path, name="Zikway HID gamepad", vid=0x3537, pid=0x1041)
+        stick, trig = evdev.AbsInfo(128, 0, 255, 0, 15, 0), evdev.AbsInfo(0, 0, 255, 0, 15, 0)
+        hat = evdev.AbsInfo(0, -1, 1, 0, 0, 0)
+        self.kernel = {e.ABS_X: stick, e.ABS_Y: stick, e.ABS_Z: stick, e.ABS_RZ: stick,
+                       e.ABS_GAS: trig, e.ABS_BRAKE: trig, e.ABS_HAT0X: hat, e.ABS_HAT0Y: hat}
+
+    def capabilities(self, absinfo=False):
+        caps = super().capabilities(absinfo)
+        caps[e.EV_KEY] = [e.KEY_VOLUMEDOWN, e.KEY_VOLUMEUP, e.KEY_POWER] + list(range(304, 319))
+        caps.pop(e.EV_FF, None)
+        return caps
+
+
+@pytest.fixture
+def gamesir(win, monkeypatch):
+    monkeypatch.setattr(loropad.evdev, "InputDevice", GameSirDev)
+    monkeypatch.setattr(loropad, "sys_driver", lambda ev: "hid-generic")
+    return conectar(win)
+
+
+def test_gamesir_con_receptor(win, gamesir):
+    assert gamesir.layout == "android" and win.family() == "xbox" and win.names() == "xbox"
+    assert win.layout_note.isHidden()                                      # no hay nada que corregir a mano
+    textos = {b.text() for b in win.findChildren(loropad.QLabel)}
+    assert "X  ·  BTN_X" in textos and "Y  ·  BTN_Y" in textos and "A  ·  BTN_A" in textos
+    for code, role in ((0x130, "south"), (0x131, "east"), (0x133, "west"), (0x134, "north")):     # A B X Y
+        gamesir.pressed = {code}
+        assert [r for r in ("south", "east", "west", "north") if win.view._pressed(r)] == [role]
+    gamesir.pressed = set()
+    assert gamesir.triggers == (e.ABS_BRAKE, e.ABS_GAS) and gamesir.right == (e.ABS_Z, e.ABS_RZ)
+
+
+def test_gamesir_en_el_mando_virtual(win, gamesir):
+    m = loropad.default_mapping(gamesir)
+    assert (m["south"], m["east"], m["west"], m["north"]) == (0x130, 0x131, 0x133, 0x134)
+    gamesir.apply_mapping({"west": 0x134, "north": 0x133})                 # lo que asignó el usuario manda
+    m = loropad.default_mapping(gamesir)
+    assert (m["west"], m["north"]) == (0x134, 0x133)
+
+
+def test_gamesir_se_pueden_elegir_los_numeros(win, gamesir):
+    win.cb_names.setCurrentIndex(win.cb_names.findData("generic"))
+    assert win.names() == "generic"
