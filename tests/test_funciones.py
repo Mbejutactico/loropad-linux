@@ -41,6 +41,36 @@ def test_bt_hid_codigos_correctos():
     assert (c["west"], c["north"], c["tl"], c["tr"], c["mode"]) == (e.BTN_C, e.BTN_NORTH, e.BTN_WEST, e.BTN_Z, e.KEY_MENU)
 
 
+ANDROID_KEYS = [e.KEY_VOLUMEDOWN, e.KEY_VOLUMEUP, e.KEY_POWER] + list(range(304, 319))        # GameSir 3537:1041
+ANDROID_EJES = [e.ABS_X, e.ABS_Y, e.ABS_Z, e.ABS_RZ, e.ABS_GAS, e.ABS_BRAKE, e.ABS_HAT0X, e.ABS_HAT0Y]
+
+
+@pytest.mark.parametrize("vid,family,keys,driver,esperado", [
+    (0x3537, "xbox", ANDROID_KEYS, "hid-generic", "android"),               # GameSir T4n Lite con receptor
+    (0x2DC8, "generic", ANDROID_KEYS, "hid-generic", "android"),            # 8BitDo en modo D-input
+    (0x045E, "xbox", list(range(304, 319)), "microsoft", "android"),        # Xbox Series por Bluetooth, sin xpadneo
+    (0x18D1, "generic", XBOX_KEYS, "hid-generic", "android"),               # Stadia: sin botones C ni Z
+    (0x054C, "playstation", ANDROID_KEYS, "playstation", None),             # estos drivers ordenan por posición
+    (0x057E, "nintendo", ANDROID_KEYS, "nintendo", None),
+    (0x045E, "xbox", GULIKIT_XW_KEYS, "microsoft", "bt-hid"),               # el GuliKit sigue igual
+])
+def test_formato_android(vid, family, keys, driver, esperado):
+    assert loropad.button_layout(vid, family, keys, ANDROID_EJES, driver) == esperado
+
+
+def test_formato_android_necesita_sus_ejes():
+    """Un mando genérico sin GAS y BRAKE no dice que use ese formato: queda como siempre."""
+    assert loropad.button_layout(0x0079, "generic", ANDROID_KEYS, [e.ABS_X, e.ABS_Y, e.ABS_Z, e.ABS_RZ]) is None
+    assert loropad.button_layout(0x2DC8, "xbox", XBOX_KEYS, [e.ABS_X, e.ABS_Y, e.ABS_RX, e.ABS_RY, e.ABS_Z, e.ABS_RZ]) is None
+    assert loropad.button_layout(0x0079, "generic", list(range(0x120, 0x12C)), ANDROID_EJES) is None
+
+
+def test_formato_android_usa_letras():
+    assert loropad.auto_names("Zikway HID gamepad", "generic", "hid-generic", "android") == "xbox"
+    assert loropad.auto_names("GuliKit Controller", "generic", "hid-generic", "android") == "lr"
+    assert loropad.auto_names("Raro", "generic", "hid-generic") == "generic"
+
+
 def test_xpad_ordena_por_letra():
     assert loropad.role_codes_for("xpad")["north"] == e.BTN_Y
     assert loropad.role_codes_for("hid-generic")["north"] == e.BTN_NORTH
@@ -52,6 +82,8 @@ def test_xpad_ordena_por_letra():
     (0x057E, "Pro Controller", "nintendo", "nintendo"),
     (0x2DC8, "8BitDo Ultimate 2C Wired Controller", "xpad", "xbox"),
     (0x0079, "USB Gamepad", "hid-generic", "generic"),
+    (0x3537, "Zikway HID gamepad", "hid-generic", "xbox"),
+    (0x057E, "Pro Controller", "nintendo", "nintendo"),
 ])
 def test_detecta_familia(vid, name, driver, family):
     assert loropad.detect_family(vid, name, driver) == family

@@ -100,11 +100,11 @@ Probados **solo con mandos simulados** (los códigos que usa el kernel), sin el 
 - Se crean desde *Calibración → Guardar para un juego…*; con el mando Xbox virtual activo también cambia lo que ven los juegos
 
 **ℹ️ Información**
-- Modelo, fabricante, VID:PID, conexión (USB / Bluetooth), **driver** en uso y modo (X-input / D-input), nodos, vibración y **batería** (si el mando la informa)
+- Modelo, fabricante, VID:PID, conexión (USB / Bluetooth), **driver** en uso y modo (X-input / D-input), nodos, vibración y **batería** (si el mando la informa; si no, por qué)
 
 **🌙 Segundo plano, idiomas y temas**
 - Al cerrar la ventana, LoroPad **sigue funcionando junto al reloj** (bandeja del sistema): clic para abrirlo, clic derecho para activar el mando virtual o **salir**
-- **Batería del mando junto al reloj**: una barrita en el ícono (verde, amarilla o roja; azul cargando), el porcentaje al pasar el ratón y en el menú, y un **aviso de batería baja** (15 %). También arriba, junto al nombre del mando. Solo si el mando informa su batería
+- **Batería del mando siempre a la vista**, también con la ventana minimizada o cerrada: el **porcentaje en el ícono junto al reloj** (rojo con poca carga, azul cargando; en *Ajustes* se puede cambiar por una barrita), en el título de la ventana y en el menú, con un **aviso de batería baja** (15 %). También arriba, junto al nombre del mando. Solo si el mando informa su batería: si no, arriba dice **🔋 ?**, y al pulsarlo explica por qué
 - Puede **iniciarse con la PC**, directo en segundo plano, y **activar el mando virtual automáticamente** al conectar un mando
 - **Español e inglés** (detecta el idioma del sistema)
 - Tema **claro**, **oscuro** o **como el escritorio**
@@ -207,7 +207,15 @@ gh attestation verify LoroPad-*-x86_64.AppImage --repo Mbejutactico/loropad-linu
 
 **LoroPad dice que Steam Input choca con el mando virtual.** Steam creó su propio mando mientras el de LoroPad estaba activo, y el juego puede recibir cada botón dos veces. En Steam: clic derecho en el juego → *Propiedades → Mando → Desactivar Steam Input*. O apaga el mando virtual de LoroPad y deja que lo maneje Steam (algunos juegos, como Hollow Knight: Silksong, necesitan Steam Input).
 
-**No veo la batería de mi mando.** Depende del driver: muchos mandos por Bluetooth y los de PlayStation la informan; muchos por cable o con dongle, no. Si *Información → Batería* dice *No informada por el mando*, el sistema no la conoce.
+**No veo la batería de mi mando (dice 🔋 ?).** El sistema no la conoce. Pulsa **🔋 ?** y LoroPad te dice el motivo:
+- **Por cable o con receptor USB**, el driver de los mandos tipo Xbox no lee la batería. Si el mando tiene Bluetooth, prueba conectarlo así.
+- **Recién conectado por Bluetooth**, algunos tardan unos segundos en informarla.
+- **Algunos no la mandan nunca.** Por ejemplo, el GuliKit KingKong 2 Pro en modo Xbox. En modo Switch puede informar un nivel aproximado, pero ahí los gatillos funcionan como botones.
+
+**En la barra de tareas de KDE Plasma, LoroPad aparece como un cuadro vacío, sin ícono.** Plasma leyó el ícono justo mientras se instalaba y se quedó con esa copia vacía. Instalar la 0.3.2 o una versión posterior con `install.sh` lo arregla. También se arregla con este comando, sin cerrar nada:
+```bash
+gdbus emit --session --object-path /KIconLoader --signal org.kde.KIconLoader.iconChanged 0
+```
 
 **¿Cómo deshago una calibración guardada?** Pestaña *Calibración → Restaurar valores originales* y reconecta el mando.
 
@@ -231,13 +239,13 @@ Te pregunta si también quieres quitar las calibraciones guardadas y los disposi
 
 - **Test:** live controller drawing (buttons, d-pad, sticks, analog triggers) with five finishes (raised 3D, blueprint, retro, translucent, flat) and six colors, raw axes and buttons list, rumble test, report rate
 - **Calibrate:** measure stick drift and range, set dead zones, apply for the session or permanently (via udev hwdb, so native games, Wine/Proton and emulators honor it)
-- **Info:** model, vendor, VID:PID, connection, kernel driver and mode (X-input/D-input), battery
+- **Info:** model, vendor, VID:PID, connection, kernel driver and mode (X-input/D-input), battery (or why it is missing)
 - **Virtual Xbox controller:** turn any controller into a virtual Xbox 360 pad (like Steam Input, without Steam) for Proton/Wine (Steam, Lutris, Heroic, Bottles, Faugus, umu-launcher and any launcher using Proton or Wine) and emulators, with a button-mapping wizard for generic pads and rumble passthrough. If the cable is unplugged, the virtual controller stays alive and resumes on reconnect, so the game never loses it
 - **Button names per controller:** the *Style* selector changes the drawing and *Names* changes the button names (e.g. A B X Y + L, R, ZL, ZR), remembered per model; GuliKit controllers get a Nintendo-style drawing with each letter in its real place and a reminder of their built-in calibration
 - **Optional password-free mode:** a small helper that can only hide or show game controllers (it checks the device is a gamepad) plus a polkit rule, so the virtual controller can be toggled without typing your password. Opt-in from Settings; removed when unchecked
 - **Bluetooth quirks:** recognizes Xbox-style controllers that send buttons in a different order over Bluetooth (e.g. GuliKit XW); the mapping wizard fixes both the test view and the virtual controller. When a Bluetooth link drops, the system takes ~10 s to notice; until then the game keeps the last input, then LoroPad releases every button
 - **Per-game profiles:** a different calibration and dead zone for each game (and each controller), applied automatically when the game starts and undone when it closes. Steam games are detected by AppId (Proton too), Wine/Lutris/Heroic/Bottles and native games by executable name
-- **Battery in the tray:** a small green/yellow/red bar on the tray icon (blue while charging), the percentage in the tooltip and menu, and a low-battery notification (15 %), when the controller reports it
+- **Battery always in sight**, even with the window minimized or closed: the percentage on the tray icon (red when low, blue while charging; or a small bar, in Settings), in the window title, tooltip and menu, and a low-battery notification (15 %), when the controller reports it to the kernel or to BlueZ. If it does not, LoroPad shows **🔋 ?** and explains why when you click it
 - **Steam Input clash warning:** if Steam Input creates its own controller while LoroPad's virtual Xbox controller is on, LoroPad warns you and explains how to disable Steam Input for that game
 - **Background mode:** keeps running in the system tray when you close the window; can start with your session and turn the virtual controller on automatically
 - **Spanish and English** interface, **light / dark / system** themes
