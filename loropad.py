@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "LoroPad"
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.3.3"
 APP_URL = "https://github.com/Mbejutactico/loropad-linux"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "loropad")
 CALIB_FILE = os.path.join(CONF_DIR, "calibration.json")
@@ -121,6 +121,14 @@ def is_gulikit(pad_name):
     return "gulikit" in (pad_name or "").lower()
 
 
+# En modo Switch, un GuliKit se presenta como «Pro Controller»: se lo reconoce por el principio de su dirección Bluetooth
+GULIKIT_MACS = ("98:B6:E8", "98:B6:EA", "98:B6:EC")
+
+
+def is_gulikit_pad(pad):
+    return is_gulikit(pad.name) or pad.uniq.upper().startswith(GULIKIT_MACS)
+
+
 def auto_draw_family(pad_name, family):
     """Dibujo según la marca: los GuliKit (KingKong, etc.) tienen forma y distribución tipo Nintendo."""
     return "nintendo" if is_gulikit(pad_name) else family
@@ -132,6 +140,8 @@ def auto_names(pad_name, family, driver="", layout=None):
     el sistema ya los ordena como un mando de Nintendo."""
     if is_gulikit(pad_name) and driver not in ("nintendo", "hid-nintendo"):
         return "lr"
+    if driver in ("nintendo", "hid-nintendo") and family == "xbox":
+        return "lr"                                    # mando de Switch con las letras puestas como en Xbox
     if layout == "android" and family == "generic":
         return "xbox"                                  # ese formato manda letras: mejor A B X Y que 1 2 3 4
     return family if family in LABELS else "generic"
@@ -417,6 +427,12 @@ EN = {
     "Nintendo (B abajo, A a la derecha)": "Nintendo (B bottom, A right)",
     "A B X Y + L, R, ZL, ZR": "A B X Y + L, R, ZL, ZR",
     "Genéricos (1, 2, 3, 4)": "Generic (1, 2, 3, 4)",
+    "El dibujo y la posición de los botones: en Xbox la A va abajo; en Nintendo, a la derecha. Se recuerda para cada mando.":
+        "The drawing and the button positions: on Xbox, A is at the bottom; on Nintendo, on the right. Remembered for "
+        "each controller.",
+    "¿Dónde está la <b>A</b> en este mando?": "Where is the <b>A</b> button on this controller?",
+    "A la derecha (como Nintendo)": "On the right (like Nintendo)",
+    "Abajo (como Xbox)": "At the bottom (like Xbox)",
     "Cómo se llaman los botones en tu mando. Se recuerda para cada modelo.":
         "What the buttons are called on your controller. Remembered for each model.",
     "Contraseña": "Password",
@@ -770,8 +786,8 @@ def battery_text(info):
 
 
 def battery_short(info):
-    """«85», o «≈60» si el nivel es aproximado: para el ícono junto al reloj."""
-    return ("≈" if info["approx"] else "") + str(info["percent"])
+    """«85», o «≈55» si el nivel es aproximado: para el ícono junto al reloj. «100» va solo, para que se lea."""
+    return ("≈" if info["approx"] and info["percent"] < 100 else "") + str(info["percent"])
 
 
 def battery_info(event_name):
@@ -1613,6 +1629,11 @@ class Pad:
         informa; si no, por modelo (VID:PID)."""
         ident = re.sub(r"[^0-9A-Za-z:._-]", "_", self.uniq)[:64]
         return f"alias/{ident or self.key_id}"
+
+    @property
+    def style_key(self):
+        """Clave del estilo elegido (dibujo y posición de los botones): por mando, igual que el nombre."""
+        return "style/" + self.alias_key.split("/", 1)[1].upper()     # cada driver escribe la dirección a su modo
 
     @property
     def match_key(self):
@@ -2694,6 +2715,8 @@ class Main(QMainWindow):
         self.cb_family = QComboBox()
         for k, v in FAMILIES.items():
             self.cb_family.addItem(T(v), k)
+        self.cb_family.setToolTip(T("El dibujo y la posición de los botones: en Xbox la A va abajo; en Nintendo, a la "
+                                    "derecha. Se recuerda para cada mando."))
         self.cb_family.currentIndexChanged.connect(self._family_changed)
         top.addWidget(self.cb_family)
         top.addSpacing(8)
@@ -2729,6 +2752,24 @@ class Main(QMainWindow):
         top.addWidget(self.cb_finish)
         lay.addLayout(top)
 
+        # Los GuliKit se venden con los botones como en Nintendo, y con repuestos para ponerlos como en Xbox: el
+        # mando no dice cómo está, así que se pregunta una vez.
+        self.face_note = QWidget()
+        fn = QHBoxLayout(self.face_note)
+        fn.setContentsMargins(10, 6, 10, 6)
+        self.face_note.setObjectName("faceNote")
+        self.face_note.setStyleSheet("#faceNote{background:#123a5c;border-radius:6px;}")
+        self.face_note_lbl = QLabel(T("¿Dónde está la <b>A</b> en este mando?"))
+        self.face_note_lbl.setStyleSheet("color:#d6ecff;")
+        fn.addWidget(self.face_note_lbl, 1)
+        self.btn_a_right = QPushButton(T("A la derecha (como Nintendo)"))
+        self.btn_a_right.clicked.connect(lambda: self._set_style("nintendo"))
+        self.btn_a_down = QPushButton(T("Abajo (como Xbox)"))
+        self.btn_a_down.clicked.connect(lambda: self._set_style("xbox"))
+        fn.addWidget(self.btn_a_right)
+        fn.addWidget(self.btn_a_down)
+        self.face_note.hide()
+
         self.banner = QLabel()
         self.banner.setWordWrap(True)
         self.banner.setStyleSheet("background:#5c3b00;color:#ffd9a0;padding:8px;border-radius:6px;")
@@ -2749,6 +2790,7 @@ class Main(QMainWindow):
         ln.addWidget(self.layout_note_btn)
         self.layout_note.hide()
         lay.addWidget(self.layout_note)
+        lay.addWidget(self.face_note)
 
         self.tabs = QTabWidget()
         lay.addWidget(self.tabs, 1)
@@ -2917,6 +2959,7 @@ class Main(QMainWindow):
             self.current.listeners.remove(self._calib_listener)
         self.current = self.pads[path]
         self.calib_state = None
+        self._load_style()
         self._load_names()
         self._update_layout_note()
         self._fill_test_tab()
@@ -2937,6 +2980,18 @@ class Main(QMainWindow):
             self.layout_note.show()
         else:
             self.layout_note.hide()
+        self.face_note.setVisible(bool(pad) and is_gulikit_pad(pad) and self.cb_family.currentData() == "auto")
+
+    def _load_style(self):
+        """Al elegir un mando, poner el selector en el estilo que se guardó para él."""
+        pad = self.current
+        key = str(self.settings.value(pad.style_key, "auto")) if pad else "auto"
+        self.cb_family.blockSignals(True)
+        self.cb_family.setCurrentIndex(max(0, self.cb_family.findData(key)))
+        self.cb_family.blockSignals(False)
+
+    def _set_style(self, key):
+        self.cb_family.setCurrentIndex(self.cb_family.findData(key))
 
     def family(self):
         sel = self.cb_family.currentData()
@@ -2956,6 +3011,12 @@ class Main(QMainWindow):
 
     def _family_changed(self):
         if self.current:
+            key = self.cb_family.currentData()
+            if key == "auto":
+                self.settings.remove(self.current.style_key)
+            else:
+                self.settings.setValue(self.current.style_key, key)
+            self._update_layout_note()
             self._fill_test_tab()
             self._fill_info_tab()
             self._fill_virtual_tab()
