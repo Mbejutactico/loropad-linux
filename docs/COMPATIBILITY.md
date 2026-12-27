@@ -12,6 +12,7 @@ La lista de mandos probados está en el [README](../README.md#-mandos-probados--
 - En modo PC/Xbox envían cada botón según su letra; la distribución física es tipo Nintendo (X arriba, Y izquierda, A derecha, B abajo). LoroPad usa el dibujo tipo Nintendo con los nombres *A B X Y + L, R, ZL, ZR*, cada letra en su lugar.
 - El KingKong 2 Pro por Bluetooth se anuncia como **«GuliKit Controller XW»** con VID:PID de Microsoft (`045E:02E0`). El sistema no informa ningún otro dato del modelo, así que se puede renombrar en *Información → Cambiar nombre…* (se guarda por MAC). (#2)
 - Calibración interna: mantener **L + R + A + ←** 2 segundos hasta que vibre.
+- **Batería:** en modo Xbox no se puede leer. Por cable, el driver `xpad` no la lee. Por Bluetooth (con `xpadneo`), el KingKong 2 Pro dice que tiene batería, pero no manda el reporte con la carga, ni solo ni cuando se le pide, y tampoco se la informa a BlueZ. En modo Switch (`hid-nintendo`) puede informar un nivel aproximado, pero ahí los gatillos son botones, sin recorrido. (Modo Switch: sin probar en un mando real.)
 
 **Mandos Nintendo con `hid-nintendo`** (Pro Controller, Joy-Con). El kernel ya los ordena por posición; los nombres por defecto son los de Nintendo (B abajo, A a la derecha).
 
@@ -20,6 +21,8 @@ La lista de mandos probados está en el [README](../README.md#-mandos-probados--
 **Dispositivos que no son mandos.** Algunos controladores de luces RGB de placas madre (por ejemplo, ASRock) se registran como joystick, y los juegos los toman como "mando 1". Se ocultan desde *Diagnóstico*.
 
 ## Bluetooth
+
+La batería se lee del kernel (`/sys/class/power_supply`). Si no está ahí, LoroPad se la pregunta a BlueZ (`org.bluez.Battery1`), porque algunos mandos solo la informan por ese lado. No hace falta permiso de administrador.
 
 Cuando se corta el enlace, el kernel tarda unos **10 segundos** en dar el mando por desconectado. Mientras tanto no llegan datos y el juego mantiene la última entrada. Después LoroPad suelta todos los botones del mando virtual, y si el mando vuelve, el mismo mando virtual sigue funcionando.
 

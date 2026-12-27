@@ -65,7 +65,10 @@ fi
 mkdir -p "$DATA_DIR" "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 install -m 644 "$REPO_DIR/loropad.py" "$DATA_DIR/loropad.py"
 install -m 644 "$REPO_DIR/zeus.jpg" "$DATA_DIR/zeus.jpg"
-install -m 644 "$REPO_DIR/loropad.svg" "$ICON_DIR/loropad.svg"
+# Primero completo con otro nombre y después en su lugar, de una vez: si Plasma lee el ícono a medio copiar,
+# se guarda «nada» y la barra de tareas muestra un cuadro vacío hasta que se reinicia el panel
+install -m 644 "$REPO_DIR/loropad.svg" "$ICON_DIR/.loropad.svg.nuevo"
+mv -f "$ICON_DIR/.loropad.svg.nuevo" "$ICON_DIR/loropad.svg"
 install -m 644 "$REPO_DIR/loropad.svg" "$DATA_DIR/loropad.svg"
 # Ayudante y regla opcionales (solo se instalan en el sistema si lo activas en Ajustes → Contraseña)
 for f in loropad-helper io.github.mbejutactico.loropad.policy; do
@@ -109,6 +112,12 @@ fi
 update-desktop-database "$APP_DIR" >/dev/null 2>&1 || true
 command -v kbuildsycoca6 >/dev/null && kbuildsycoca6 >/dev/null 2>&1 || true
 command -v kbuildsycoca5 >/dev/null && kbuildsycoca5 >/dev/null 2>&1 || true
+# Que Plasma olvide los íconos que tenía en memoria: arregla el cuadro vacío de una versión anterior
+if command -v gdbus >/dev/null; then
+  gdbus emit --session --object-path /KIconLoader --signal org.kde.KIconLoader.iconChanged 0 >/dev/null 2>&1 || true
+elif command -v dbus-send >/dev/null; then
+  dbus-send --session --type=signal /KIconLoader org.kde.KIconLoader.iconChanged int32:0 >/dev/null 2>&1 || true
+fi
 command -v pkexec >/dev/null || aviso "Falta pkexec (polkit): podrás probar mandos, pero no guardar cambios permanentes."
 
 echo

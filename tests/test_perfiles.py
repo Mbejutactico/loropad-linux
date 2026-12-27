@@ -349,6 +349,7 @@ def win(tmp_path, monkeypatch):
     monkeypatch.setattr(loropad, "fetch_latest_release", lambda timeout=8: pytest.fail("no debía consultar GitHub"))
     monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True))
     monkeypatch.setattr(loropad, "battery_level", lambda ev: None)
+    monkeypatch.setattr(loropad, "_HAS_EMOJI", [True])                     # no depende de las tipografías de la PC
     monkeypatch.setattr(loropad, "running_processes", lambda proc_root="/proc": [])
     monkeypatch.setattr(loropad, "steam_virtual_pads", lambda sys_root="/sys": [])
     monkeypatch.setattr(loropad.evdev, "InputDevice", FakeDev)
@@ -737,8 +738,7 @@ def test_bateria_junto_al_reloj(win, monkeypatch):
     assert win.lbl_batt.text() == "🔋 80 %" and not win.lbl_batt.isHidden()
     assert f"🔋 {pad.label}: 80 % (descargando)" in win.tray.toolTip()
     assert [a.text() for a in win.batt_actions] == [f"🔋 {pad.label}: 80 % (descargando)"]
-    assert not win.batt_actions[0].isEnabled()
-    assert win._tray_icon_key == ("mono", (80, False))
+    assert win._tray_icon_key == ("mono", (80, False), "80")
     assert not win.msgs
 
     niveles["event7"] = {"percent": 12, "approx": False, "status": "Discharging"}
@@ -757,7 +757,10 @@ def test_bateria_junto_al_reloj(win, monkeypatch):
 
     niveles.clear()                                            # el mando deja de informar
     win._refresh_battery()
-    assert win.lbl_batt.isHidden() and win.batt_actions == [] and win._tray_icon_key == ("mono", None)
+    assert win.lbl_batt.text() == "🔋 ?" and not win.lbl_batt.isHidden()      # dice que no hay dato
+    sin_dato = f"🔋 ? {pad.label}: No informada por el mando"                # y junto al reloj también
+    assert [a.text() for a in win.batt_actions] == [sin_dato] and sin_dato in win.tray.toolTip()
+    assert win._tray_icon_key == ("mono", None, None)
 
 
 def test_bateria_del_mas_descargado_en_el_icono(win, monkeypatch):
@@ -767,13 +770,13 @@ def test_bateria_del_mas_descargado_en_el_icono(win, monkeypatch):
         "event7": {"percent": 70, "approx": False, "status": "Discharging"},
         "event8": {"percent": 30, "approx": True, "status": ""}}[ev])
     win._refresh_battery()
-    assert win._tray_icon_key == ("mono", (30, False)) and len(win.batt_actions) == 2
+    assert win._tray_icon_key == ("mono", (30, False), "≈30") and len(win.batt_actions) == 2
     assert "≈ 30 %" in win.tray.toolTip()
     win.chk_traybatt.setChecked(False)                          # Ajustes: sin barrita
-    assert win._tray_icon_key == ("mono", None)
+    assert win._tray_icon_key == ("mono", None, None)
     assert win.settings.value("tray_battery") == "false"
     win.chk_traybatt.setChecked(True)
-    assert win._tray_icon_key == ("mono", (30, False))
+    assert win._tray_icon_key == ("mono", (30, False), "≈30")
 
 
 def test_bateria_al_desconectar(win, monkeypatch):
@@ -1347,3 +1350,352 @@ def test_botones_nuevos_al_cambiar_de_mando(win):
         for code, w in win.btn_labels.items():              # las etiquetas nuevas también se pintan bien
             assert w.styleSheet() == win._chip_css(code in pad.pressed)
         pad.pressed = set()
+
+
+# ================================================================ batería que falta, y por BlueZ (0.3.2)
+def _bluez(devices):
+    """Respuesta de busctl --json=short a GetManagedObjects, con {dirección: porcentaje o None}."""
+    objs = {"/org/bluez": {"org.bluez.AgentManager1": {}}, "/org/bluez/hci0": {"org.bluez.Adapter1": {}}}
+    for addr, pct in devices.items():
+        ifaces = {"org.bluez.Device1": {"Address": {"type": "s", "data": addr}}}
+        if pct is not None:
+            ifaces["org.bluez.Battery1"] = {"Percentage": {"type": "y", "data": pct},
+                                            "Source": {"type": "s", "data": "HID Battery"}}
+        objs["/org/bluez/hci1/dev_" + addr.replace(":", "_")] = ifaces
+    return json.dumps({"type": "a{oa{sa{sv}}}", "data": [objs]})
+
+
+MAC = "98:B6:EA:F9:96:46"
+
+
+def test_respuesta_de_bluez():
+    leer = loropad.parse_bluez_battery
+    ok = _bluez({"11:22:33:44:55:66": 10, MAC: 85})
+    assert leer(ok, MAC) == leer(ok, MAC.lower()) == {"percent": 85, "approx": False, "status": ""}
+    assert loropad.battery_text(leer(ok, MAC)) == "85 %"
+    assert leer(_bluez({MAC: None}), MAC) is None                         # conectado, pero no la informa
+    assert leer(ok, "00:00:00:00:00:01") is None
+    for raro in ("", "Failed to call", "[]", "{}", '{"data": []}', '{"data": [[]]}', '{"data": [{"x": 3}]}',
+                 _bluez({MAC: 200}), _bluez({MAC: "85"}), _bluez({MAC: True}).replace("true", "null")):
+        assert leer(raro, MAC) is None, raro
+
+
+@pytest.mark.parametrize("texto,vale", [(MAC, True), (MAC.lower(), True), ("", False), (None, False),
+                                        ("usb-0000:00:14.0-2/input0", False), (MAC + "\n", False), ("G8K2024", False)])
+def test_direccion_bluetooth(texto, vale):
+    assert loropad.is_bt_address(texto) is vale
+
+
+@pytest.mark.parametrize("nombre,driver,bus,dice", [
+    ("Microsoft X-Box 360 pad", "xpad", e.BUS_USB, "xpad"),
+    ("GuliKit Controller XW", "xpadneo", e.BUS_BLUETOOTH, "modo Switch"),
+    ("GuliKit Controller XW", "hid-generic", e.BUS_BLUETOOTH, "modo Switch"),
+    ("GuliKit Pro", "nintendo", e.BUS_BLUETOOTH, "unos segundos"),
+    ("Xbox Wireless Controller", "xpadneo", e.BUS_BLUETOOTH, "unos segundos"),
+    ("Generic USB Joystick", "hid-generic", e.BUS_USB, "receptor USB"),
+])
+def test_por_que_falta_la_bateria(nombre, driver, bus, dice):
+    assert dice in loropad.battery_why_missing(nombre, driver, bus)
+
+
+def _esperar(cond, segundos=5):
+    from PySide6.QtWidgets import QApplication
+    fin = time.monotonic() + segundos
+    while not cond() and time.monotonic() < fin:
+        QApplication.processEvents()
+        time.sleep(0.01)
+    assert cond()
+
+
+@pytest.fixture
+def busctl(tmp_path, monkeypatch):
+    """Un busctl de mentira: contesta lo que diga el archivo y anota cuántas veces lo llamaron."""
+    d = tmp_path / "bin"
+    d.mkdir()
+    (d / "respuesta").write_text("")
+    f = d / "busctl"
+    f.write_text(f'#!/bin/sh\necho "$*" >> "{d}/llamadas"\n[ -e "{d}/lento" ] && sleep 1\ncat "{d}/respuesta"\n')
+    f.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{d}:{os.environ['PATH']}")
+    return d
+
+
+def _llamadas(d):
+    return len((d / "llamadas").read_text().splitlines()) if (d / "llamadas").exists() else 0
+
+
+def _bluetooth(win, uniq=MAC, name="Xbox Wireless Controller"):
+    pad = conectar(win, 7, name=name, vid=0x045E, pid=0x02E0)
+    pad.bus, pad.uniq = e.BUS_BLUETOOTH, uniq
+    return pad
+
+
+def test_bateria_por_bluez(win, busctl):
+    pad = _bluetooth(win)
+    (busctl / "respuesta").write_text(_bluez({MAC: 64}))
+    win._refresh_battery()
+    _esperar(lambda: win.lbl_batt.text() == "🔋 64 %")
+    assert win.info_labels["Batería"].text() == "64 %"
+    assert win._tray_icon_key == ("mono", (64, False), "64") and "64 %" in win.tray.toolTip()
+    assert _llamadas(busctl) == 1                                          # la respuesta no vuelve a preguntar
+    (busctl / "respuesta").write_text(_bluez({MAC: 9}))                    # baja: avisa como las demás
+    win._refresh_battery()
+    _esperar(lambda: win.msgs == [("Batería baja", f"{pad.label}: 9 %")])
+    (busctl / "respuesta").write_text(_bluez({MAC: None}))                 # deja de informarla
+    win._refresh_battery()
+    _esperar(lambda: "🔋 ?" in win.lbl_batt.text())
+    assert win.bt_battery == {}
+
+
+def test_la_del_kernel_va_primero(win, busctl, monkeypatch):
+    _bluetooth(win)
+    (busctl / "respuesta").write_text(_bluez({MAC: 64}))
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: {"percent": 30, "approx": True, "status": ""})
+    win._refresh_battery()
+    assert win.lbl_batt.text() == "🔋 ≈30 %" and not win._bt_asking and _llamadas(busctl) == 0
+
+
+def test_a_bluez_solo_por_bluetooth(win, busctl):
+    pad = conectar(win, 7)                                                 # USB
+    win._refresh_battery()
+    pad.bus, pad.uniq = e.BUS_BLUETOOTH, "sin dirección"
+    win._refresh_battery()
+    assert not win._bt_asking and _llamadas(busctl) == 0
+
+
+def test_bluez_lento_no_frena_ni_se_acumula(win, busctl):
+    pad = _bluetooth(win)
+    (busctl / "respuesta").write_text(_bluez({MAC: 64}))
+    (busctl / "lento").write_text("")
+    t = time.monotonic()
+    for _ in range(5):
+        win._refresh_battery()
+    assert time.monotonic() - t < 0.5 and len(win._bt_asking) == 1         # el mando virtual sigue al instante
+    desconectar(win, pad)                                                  # se va antes de la respuesta
+    _esperar(lambda: not win._bt_asking)
+    assert _llamadas(busctl) == 1 and win.battery == {} and win.bt_battery == {} and win.lbl_batt.isHidden()
+
+
+def test_sin_busctl(win, monkeypatch, tmp_path):
+    _bluetooth(win)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    win._refresh_battery()
+    assert not win._bt_asking and "🔋 ?" in win.lbl_batt.text()
+
+
+def test_explica_en_la_ventana(win):
+    _bluetooth(win, name="GuliKit Controller XW")
+    win._refresh_battery(ask=False)
+    assert "modo Switch" in win.lbl_batt.toolTip() and "No informada" in win.lbl_batt.accessibleName()
+    texto = win.info_labels["Batería"].text()
+    assert texto.startswith("No informada por el mando.") and "modo Switch" in texto
+    from PySide6.QtCore import Qt
+    from PySide6.QtTest import QTest
+    QTest.mouseClick(win.lbl_batt, Qt.LeftButton)                          # el clic lleva a la explicación
+    assert win.tabs.currentWidget() is win.info_tab
+    assert "No informada por el mando" in win.batt_actions[0].text()       # y también junto al reloj
+
+
+def test_recien_conectado_se_revisa_seguido(win, monkeypatch):
+    """xpadneo registra la batería hasta 10 s después de conectar: sin esto se veía recién a los 30 s."""
+    pad = conectar(win)
+    win._watch_n = 1
+    assert win._battery_pending()
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: {"percent": 50, "approx": True, "status": ""})
+    win._watch()                                                           # no toca la revisión de cada 30 s
+    assert win.lbl_batt.text() == "🔋 ≈50 %" and not win._battery_pending()
+    win.battery[pad.path] = None
+    win.pad_since[pad.path] -= 60                                          # nunca la informó: deja de insistir
+    assert not win._battery_pending()
+    desconectar(win, pad)
+    assert win.pad_since == {}
+
+
+def test_instalador_no_deja_el_icono_a_medias():
+    """Plasma guarda «nada» si lee el ícono a medio copiar, y la barra de tareas queda con un cuadro vacío."""
+    with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as f:
+        texto = f.read()
+    assert 'mv -f "$ICON_DIR/.loropad.svg.nuevo" "$ICON_DIR/loropad.svg"' in texto
+    assert 'loropad.svg" "$ICON_DIR/loropad.svg"\n' not in texto.replace('mv -f "$ICON_DIR/.loropad.svg.nuevo" "$ICON_DIR/loropad.svg"', "")
+    assert "KIconLoader.iconChanged" in texto
+
+
+# ---------------------------------------------------------------- la batería con la ventana minimizada (0.3.2)
+def _nivel(percent, approx=False, status="Discharging"):
+    return {"percent": percent, "approx": approx, "status": status}
+
+
+def _abajo(kind, info):
+    """Colores bien opacos de la mitad de abajo del ícono, donde va el número."""
+    from PySide6.QtGui import QImage
+    img = loropad.battery_number(loropad.tray_icon(kind), kind, info).pixmap(64, 64).toImage()
+    img = img.convertToFormat(QImage.Format_ARGB32)
+    return {img.pixelColor(x, y).name() for x in range(64) for y in range(34, 64) if img.pixelColor(x, y).alpha() == 255}
+
+
+@pytest.mark.parametrize("kind,info,color", [
+    ("mono-light", _nivel(80), "#f2f2f2"), ("mono-dark", _nivel(80), "#232629"),
+    ("mono-light", _nivel(12), "#ff6b78"), ("mono-dark", _nivel(12), "#c0293a"),
+    ("mono-light", _nivel(12, status="Charging"), "#5cc4f5"), ("mono-dark", _nivel(50, status="Charging"), "#1a6fa8"),
+])
+def test_numero_se_lee_en_paneles_claros_y_oscuros(win, kind, info, color):
+    assert _abajo(kind, info) == {color}
+
+
+@pytest.mark.parametrize("kind", ["mono-light", "mono-dark", "mono", "color", "algo raro"])
+@pytest.mark.parametrize("info", [_nivel(0), _nivel(7), _nivel(80), _nivel(100), _nivel(100, True)])
+def test_numero_entra_en_el_icono(win, kind, info):
+    icon = loropad.battery_number(loropad.tray_icon(kind), kind, info)
+    assert sorted(s.width() for s in icon.availableSizes()) == [16, 22, 24, 32, 48, 64]
+    from PySide6.QtGui import QImage
+    img = icon.pixmap(64, 64).toImage().convertToFormat(QImage.Format_ARGB32)
+    for y in range(34, 64):                                                # sin números cortados en los costados
+        assert img.pixelColor(0, y).alpha() < 255 and img.pixelColor(63, y).alpha() < 255
+    assert any(img.pixelColor(x, y).alpha() == 255 for x in range(64) for y in range(0, 30))    # el mando, arriba
+
+
+def test_elegir_numero_o_barrita(win, monkeypatch):
+    conectar(win)
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: _nivel(80))
+    win._refresh_battery()
+    numero = win.tray.icon().pixmap(64, 64).toImage()
+    assert win._tray_icon_key == ("mono", (80, False), "80")               # de entrada, el número
+    win.cb_traybatt.setCurrentIndex(win.cb_traybatt.findData("bar"))
+    assert win._tray_icon_key == ("mono", (80, False), None)
+    assert win.settings.value("tray_battery_style") == "bar" and win.tray.icon().pixmap(64, 64).toImage() != numero
+    win.chk_traybatt.setChecked(False)
+    assert not win.cb_traybatt.isEnabled() and win._tray_icon_key == ("mono", None, None)
+    win.chk_traybatt.setChecked(True)
+    win.cb_traybatt.setCurrentIndex(win.cb_traybatt.findData("number"))
+    assert win.cb_traybatt.isEnabled() and win.tray.icon().pixmap(64, 64).toImage() == numero
+
+
+def test_titulo_con_la_ventana_minimizada(win, monkeypatch):
+    """La barra de tareas muestra el título: ahí tiene que estar la batería, y al día."""
+    base = "LoroPad — prueba y calibración de mandos"
+    assert win.windowTitle() == base
+    pad = conectar(win)
+    assert win.windowTitle() == base                                       # sin dato, el título de siempre
+    niveles = {"event7": _nivel(80)}
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: niveles.get(ev))
+    win.showMinimized()
+    win._watch_n = 0
+    win._watch()                                                           # la revisión sigue estando minimizada
+    assert win.windowTitle() == "Batería 80 % · " + base and win._tray_icon_key[2] == "80"
+    win.hide()                                                             # y cerrada junto al reloj
+    niveles["event7"] = _nivel(9)
+    win._watch_n = 0
+    win._watch()
+    assert win.windowTitle() == "Batería 9 % · " + base and win._tray_icon_key[2] == "9"
+    conectar(win, 8, name="Xbox 360 Controller", vid=0x045E, pid=0x028E)
+    niveles["event8"] = _nivel(30, True, "")
+    win._refresh_battery()
+    assert win.windowTitle() == "Batería 9 % · ≈ 30 % · " + base
+    niveles["event8"] = _nivel(None, status="Charging")                    # carga, pero no dice cuánta tiene
+    win._refresh_battery()
+    assert win.windowTitle() == "Batería 9 % · " + base
+    niveles["event8"] = _nivel(45, status="Charging")
+    win._refresh_battery()
+    assert win.windowTitle() == "Batería 9 % · 45 % (cargando) · " + base
+    desconectar(win, pad)
+    assert win.windowTitle() == base
+
+
+def test_del_menu_a_la_informacion_del_mando(win):
+    conectar(win, 7)
+    otro = conectar(win, 8, name="Xbox 360 Controller", vid=0x045E, pid=0x028E)
+    win.cb_pad.setCurrentIndex(0)
+    win.showMinimized()
+    [a for a in win.batt_actions if otro.label in a.text()][0].trigger()
+    assert win.isVisible() and not win.isMinimized()
+    assert win.current is otro and win.tabs.currentWidget() is win.info_tab
+    win._show_battery("/dev/input/event99")                                # se desconectó con el menú abierto
+    assert win.current is otro
+
+
+def test_salir_con_una_consulta_a_medias(win, busctl):
+    _bluetooth(win)
+    (busctl / "lento").write_text("")
+    win._refresh_battery()
+    proc = win._bt_asking[win.current.path]
+    assert proc.waitForStarted(2000)
+    t = time.monotonic()
+    win._stop_watch()
+    assert not win._bt_asking and proc.processId() == 0 and time.monotonic() - t < 0.6
+
+
+def test_minimizada_en_wayland(win, monkeypatch):
+    """En Wayland isMinimized() dice que no: solo llega el aviso de que la ventana dejó de verse. Antes, el primer
+    clic en el ícono junto al reloj la escondía del todo, y se seguía dibujando sin que nadie la viera."""
+    from PySide6.QtCore import QEvent
+    from PySide6.QtWidgets import QSystemTrayIcon
+    conectar(win)
+    win.tabs.setCurrentIndex(0)
+    procesar()
+    assert win.ui_timer.isActive()
+
+    class Escritorio:                                                      # la ventana según el compositor
+        def __init__(self):
+            self.se_ve = True
+
+        def isExposed(self):
+            return self.se_ve
+
+        def installEventFilter(self, _filtro):
+            pass
+
+    esc = Escritorio()
+    monkeypatch.setattr(win, "windowHandle", lambda: esc)
+    monkeypatch.setattr(type(win).__mro__[1], "eventFilter", lambda *a: False)
+
+    def avisar(se_ve):
+        esc.se_ve = se_ve
+        win.eventFilter(esc, QEvent(QEvent.Expose))
+
+    avisar(False)
+    assert win.isVisible() and not win.isMinimized() and not win.ui_timer.isActive()      # no dibuja
+    llamadas = []
+    monkeypatch.setattr(win, "show_window", lambda: llamadas.append("abrir"))
+    win._tray_clicked(QSystemTrayIcon.Trigger)
+    assert llamadas == ["abrir"] and win.isVisible()                       # el primer clic la abre
+    avisar(True)
+    assert win.ui_timer.isActive()
+    win._tray_clicked(QSystemTrayIcon.Trigger)
+    assert llamadas == ["abrir"] and not win.isVisible()                   # y a la vista, la esconde
+
+
+def test_volver_a_mostrar_no_espera_al_escritorio(win):
+    conectar(win)
+    win.tabs.setCurrentIndex(0)
+    win.hide()
+    procesar()
+    win._unseen = True
+    win.show()                                                             # sin procesar eventos
+    assert win._on_screen() and win.ui_timer.isActive()
+
+
+def test_explicacion_larga_no_se_corta(win):
+    """Con el estilo de KDE la columna quedaba angosta y la explicación de la batería salía a medias."""
+    from PySide6.QtWidgets import QFormLayout
+    assert win.info_form.fieldGrowthPolicy() == QFormLayout.AllNonFixedFieldsGrow
+    win.resize(1000, 700)
+    _bluetooth(win, name="GuliKit Controller XW")
+    win._refresh_battery(ask=False)
+    win.tabs.setCurrentWidget(win.info_tab)
+    procesar()
+    lbl = win.info_labels["Batería"]
+    assert lbl.height() >= lbl.heightForWidth(lbl.width())
+
+
+def test_sin_tipografia_de_emojis(win, monkeypatch):
+    """Sin una tipografía con emojis (pasa en Arch recién instalado), 🔋 sale como un cuadradito vacío."""
+    pad = conectar(win)
+    monkeypatch.setattr(loropad, "_HAS_EMOJI", [False])
+    win._refresh_battery()
+    assert win.lbl_batt.text() == "Batería ?"
+    assert [a.text() for a in win.batt_actions] == [f"Batería ? {pad.label}: No informada por el mando"]
+    monkeypatch.setattr(loropad, "battery_level", lambda ev: _nivel(80))
+    win._refresh_battery()
+    assert win.lbl_batt.text() == "Batería 80 %"
+    monkeypatch.setattr(loropad, "_HAS_EMOJI", [])
+    assert loropad.has_emoji() in (True, False) and len(loropad._HAS_EMOJI) == 1

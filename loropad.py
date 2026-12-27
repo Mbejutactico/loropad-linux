@@ -34,7 +34,7 @@ except ImportError:  # pragma: no cover
 from PySide6.QtCore import (QEvent, QEventLoop, QLibraryInfo, QLocale, QPointF, QProcess, QRectF, QSettings,
                             QSocketNotifier, Qt, QTimer, QTranslator, QUrl, Signal)
 from PySide6.QtGui import (QAction, QBrush, QColor, QDesktopServices, QFont, QIcon, QImage, QLinearGradient, QPainter,
-                           QPainterPath, QPalette, QPen, QPixmap, QRadialGradient)
+                           QPainterPath, QPalette, QPen, QPixmap, QRadialGradient, QTextLayout)
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QGridLayout,
@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "LoroPad"
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.3.2"
 APP_URL = "https://github.com/Mbejutactico/loropad-linux"
 CONF_DIR = os.path.join(os.environ.get("XDG_CONFIG_HOME", os.path.expanduser("~/.config")), "loropad")
 CALIB_FILE = os.path.join(CONF_DIR, "calibration.json")
@@ -463,12 +463,32 @@ EN = {
     "Mostrar avisos (mando virtual, perfiles de juego, batería baja, Steam Input)":
         "Show notifications (virtual controller, game profiles, low battery, Steam Input)",
     "Mostrar la batería del mando en el ícono junto al reloj": "Show the controller battery on the tray icon",
-    "Una barrita debajo del ícono: verde, amarilla o roja según la carga. Solo aparece si el mando informa su batería.":
-        "A small bar under the icon: green, yellow or red depending on the charge. It only appears if the "
-        "controller reports its battery.",
-    # --- batería
+    "Se ve también con la ventana minimizada o cerrada. Solo aparece si el mando informa su batería.":
+        "It is visible even when the window is minimized or closed. It only appears if the controller reports "
+        "its battery.",
+    "El porcentaje en número (rojo con poca carga, azul cargando)":
+        "The percentage as a number (red when low, blue while charging)",
+    "Una barrita (verde, amarilla o roja; azul cargando)": "A small bar (green, yellow or red; blue while charging)",
     "Batería del mando: {x}": "Controller battery: {x}",
     "Batería baja": "Low battery",
+    "Por cable o con receptor USB, el driver de los mandos tipo Xbox (xpad) no lee la batería. "
+    "Si el mando tiene Bluetooth, prueba conectarlo así: muchos la informan.":
+        "Over a cable or USB receiver, the driver for Xbox-style controllers (xpad) doesn't read the battery. "
+        "If the controller has Bluetooth, try connecting it that way: many report it.",
+    "Por cable o con receptor USB, este mando no le informa su batería al sistema. "
+    "Si tiene Bluetooth, prueba conectarlo así.":
+        "Over a cable or USB receiver, this controller doesn't report its battery to the system. "
+        "If it has Bluetooth, try connecting it that way.",
+    "Este GuliKit, en modo Xbox, no le manda al sistema cuánta batería le queda. "
+    "En modo Switch puede informar un nivel aproximado, pero ahí los gatillos funcionan como "
+    "botones, sin punto medio.":
+        "This GuliKit, in Xbox mode, does not tell the system how much battery is left. "
+        "In Switch mode it may report an approximate level, but there the triggers work as buttons, "
+        "with nothing in between.",
+    "El mando no le mandó su batería al sistema. Algunos tardan unos segundos después de conectarse, "
+    "y otros no la mandan nunca.":
+        "The controller hasn't sent its battery to the system. Some take a few seconds after connecting, "
+        "and others never send it.",
     "sin cargar": "not charging",
     # --- perfiles por juego
     "Steam (AppId {n})": "Steam (AppId {n})",
@@ -737,8 +757,58 @@ def battery_text(info):
     return text
 
 
+def battery_short(info):
+    """«85», o «≈60» si el nivel es aproximado: para el ícono junto al reloj."""
+    return ("≈" if info["approx"] else "") + str(info["percent"])
+
+
 def battery_info(event_name):
     return battery_text(battery_level(event_name))
+
+
+# Por qué falta la batería: el motivo depende de por dónde y con qué driver llega el mando
+BATTERY_WHY_USB_XPAD = ("Por cable o con receptor USB, el driver de los mandos tipo Xbox (xpad) no lee la batería. "
+                        "Si el mando tiene Bluetooth, prueba conectarlo así: muchos la informan.")
+BATTERY_WHY_USB = ("Por cable o con receptor USB, este mando no le informa su batería al sistema. "
+                   "Si tiene Bluetooth, prueba conectarlo así.")
+BATTERY_WHY_GULIKIT = ("Este GuliKit, en modo Xbox, no le manda al sistema cuánta batería le queda. "
+                       "En modo Switch puede informar un nivel aproximado, pero ahí los gatillos funcionan como "
+                       "botones, sin punto medio.")
+BATTERY_WHY_BT = ("El mando no le mandó su batería al sistema. Algunos tardan unos segundos después de conectarse, "
+                  "y otros no la mandan nunca.")
+
+
+def battery_why_missing(name, driver, bus):
+    if bus == e.BUS_USB:
+        return T(BATTERY_WHY_USB_XPAD if driver == "xpad" else BATTERY_WHY_USB)
+    if is_gulikit(name) and driver not in ("nintendo", "hid-nintendo"):
+        return T(BATTERY_WHY_GULIKIT)
+    return T(BATTERY_WHY_BT)
+
+
+# Algunos mandos por Bluetooth (los Xbox con firmware nuevo, por ejemplo) no se la informan al kernel sino al
+# servicio de Bluetooth del sistema (BlueZ). Se le pregunta con busctl, que viene con systemd.
+_BT_ADDRESS = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")
+BLUEZ_COMMAND = ["busctl", "--system", "--json=short", "--timeout=2", "--auto-start=no", "call", "org.bluez", "/",
+                 "org.freedesktop.DBus.ObjectManager", "GetManagedObjects"]
+
+
+def is_bt_address(text):
+    return bool(_BT_ADDRESS.fullmatch(text or ""))
+
+
+def parse_bluez_battery(output, address):
+    """Batería del dispositivo con esa dirección en la respuesta de BLUEZ_COMMAND, o None."""
+    tail = "/dev_" + address.upper().replace(":", "_")
+    try:
+        for path, ifaces in json.loads(output)["data"][0].items():
+            if path.endswith(tail) and "org.bluez.Battery1" in ifaces:
+                percent = ifaces["org.bluez.Battery1"]["Percentage"]["data"]
+                if isinstance(percent, int) and 0 <= percent <= 100:
+                    return {"percent": percent, "approx": False, "status": ""}
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        pass
+    return None
 
 
 def battery_is_low(info):
@@ -2542,6 +2612,18 @@ class MapWizard(QDialog):
             self._show()
 
 
+class ClickLabel(QLabel):
+    clicked = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mouseReleaseEvent(self, ev):
+        if ev.button() == Qt.LeftButton and self.rect().contains(ev.position().toPoint()):
+            self.clicked.emit()
+
+
 # ----------------------------------------------------------------------------------
 #  Ventana principal
 # ----------------------------------------------------------------------------------
@@ -2568,8 +2650,12 @@ class Main(QMainWindow):
         self.profile_base = {}    # path -> {código: AbsInfo} de antes de aplicar el perfil (para volver)
         self.battery = {}         # path -> battery_level()
         self.battery_low = set()  # paths ya avisados de batería baja
+        self.bt_battery = {}      # path -> batería que informa BlueZ, para los que no se la dan al kernel
+        self._bt_asking = {}      # path -> QProcess preguntándole a BlueZ
+        self.pad_since = {}       # path -> cuándo se conectó: la batería suele llegar unos segundos después
         self.steam_clash = None   # Steam Input choca con el mando virtual: {"pads": [...], "open": [...]}
         self._tray_icon_key = None
+        self._unseen = False      # visible para Qt, pero el escritorio dice que nadie la ve (ver _on_screen)
         self._watch_n = 0
         self.quitting = False
         self.tray = None
@@ -2583,8 +2669,9 @@ class Main(QMainWindow):
         self.cb_pad.setMinimumWidth(200)
         self.cb_pad.currentIndexChanged.connect(self._select)
         top.addWidget(self.cb_pad, 1)
-        self.lbl_batt = QLabel()
+        self.lbl_batt = ClickLabel()                 # al pulsarla, el detalle (o por qué no hay dato)
         self.lbl_batt.hide()
+        self.lbl_batt.clicked.connect(lambda: self.tabs.setCurrentWidget(self.info_tab))
         top.addWidget(self.lbl_batt)
         top.addSpacing(16)
         self.settings = QSettings("loropad", "loropad")
@@ -2703,6 +2790,8 @@ class Main(QMainWindow):
                 self.konami.pop(path, None)
                 self.battery.pop(path, None)
                 self.battery_low.discard(path)
+                self.bt_battery.pop(path, None)
+                self.pad_since.pop(path, None)
                 self.pads[path].close()
                 del self.pads[path]
                 if was_hidden:
@@ -3064,7 +3153,7 @@ class Main(QMainWindow):
 
     def _tray_clicked(self, reason):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            if self.isVisible() and not self.isMinimized():
+            if self._on_screen():
                 self.hide()
             else:
                 self.show_window()
@@ -3104,11 +3193,11 @@ class Main(QMainWindow):
         elif self.waiting:
             tip += " · " + T("Xbox virtual esperando al mando")
         lines = [tip]
-        batt_lines = []
+        batt_lines, batt_pads = [], []
         for path, pad in sorted(self.pads.items()):
-            info = self.battery.get(path)
-            if info:
-                batt_lines.append(f"{battery_icon(info)} {pad.label}: {battery_text(info)}")
+            info = self.battery.get(path)              # si no la informa, también se dice
+            batt_lines.append(f"{battery_icon(info)}{'' if info else ' ?'} {pad.label}: {battery_text(info)}")
+            batt_pads.append(path)
         lines += batt_lines
         if self.active_profile:
             lines.append(T("🎯 Perfil: {x}", x=self.active_profile["name"]))
@@ -3121,30 +3210,54 @@ class Main(QMainWindow):
                 menu.removeAction(act)
                 act.deleteLater()
             self.batt_actions = []
-            for text in batt_lines:
+            for text, path in zip(batt_lines, batt_pads):
                 act = QAction(text, menu)
-                act.setEnabled(False)
+                act.triggered.connect(lambda _on=False, x=path: self._show_battery(x))
                 menu.insertAction(self.sep_batt, act)
                 self.batt_actions.append(act)
         self._set_tray_icon()
 
+    def _show_battery(self, path):
+        """Del menú junto al reloj a la pestaña Información de ese mando."""
+        self.show_window()
+        idx = self.cb_pad.findData(path)
+        if idx >= 0:
+            self.cb_pad.setCurrentIndex(idx)
+            self.tabs.setCurrentWidget(self.info_tab)
+
+    def _update_title(self):
+        """La batería va primero en el título: así se ve en la barra de tareas con la ventana minimizada."""
+        known = [self.battery.get(path) for path in sorted(self.pads)]
+        known = [battery_text({**b, "status": b["status"] if b["status"] == "Charging" else ""}) for b in known
+                 if b and b["percent"] is not None]
+        title = APP_NAME + " — " + T("prueba y calibración de mandos")
+        if known:
+            title = T("Batería") + " " + " · ".join(known + [title])
+        if title != self.windowTitle():
+            self.setWindowTitle(title)
+
     def _set_tray_icon(self, force=False):
-        """Ícono junto al reloj, con la batería del mando más descargado si se eligió mostrarla."""
+        """Ícono junto al reloj, con la batería del mando más descargado: el porcentaje en número o una barrita."""
         if not getattr(self, "tray", None):
             return
         kind = self.settings.value("tray_icon", "mono")
-        level = None
+        style = self.settings.value("tray_battery_style", "number")
+        level = low = None
         if self.settings.value("tray_battery", "true") == "true":
             known = [b for p, b in self.battery.items() if p in self.pads and b and b["percent"] is not None]
             if known:
                 low = min(known, key=lambda b: b["percent"])
                 level = (low["percent"], low["status"] == "Charging")
-        key = (kind, level)
+        key = (kind, level, battery_short(low) if level and style == "number" else None)
         if key == self._tray_icon_key and not force:
             return
         self._tray_icon_key = key
         icon = tray_icon(kind)
-        self.tray.setIcon(battery_overlay(icon, *level) if level else icon)
+        if key[2]:
+            icon = battery_number(icon, kind, low)
+        elif level:
+            icon = battery_overlay(icon, *level)
+        self.tray.setIcon(icon)
 
     def _close_waiting(self):
         """Apaga los mandos virtuales cuyo mando real se desconectó y no volvió."""
@@ -3167,8 +3280,13 @@ class Main(QMainWindow):
                 step()
             except Exception as ex:          # un fallo aquí no debe frenar lo demás
                 print(f"LoroPad: {step.__name__}: {ex}", file=sys.stderr)
-        if self._watch_n % 10 == 1:
+        if self._watch_n % 10 == 1 or self._battery_pending():
             self._refresh_battery()
+
+    def _battery_pending(self):
+        """¿Hay un mando recién conectado que todavía no informó su batería? Puede tardar unos segundos."""
+        now = time.monotonic()
+        return any(not self.battery.get(path) and now - self.pad_since.get(path, now) < 45 for path in self.pads)
 
     def _virtual_nodes(self):
         """Nodos /dev del mando real y del virtual de cada mando Xbox virtual activo."""
@@ -3221,9 +3339,16 @@ class Main(QMainWindow):
         self.box_steam.show()
         self.tabs.setTabText(self.tabs.indexOf(self.virtual_tab), T("Xbox virtual") + " ⚠")
 
-    def _refresh_battery(self, notify=True):
+    def _refresh_battery(self, notify=True, ask=True):
         for path, pad in list(self.pads.items()):
+            self.pad_since.setdefault(path, time.monotonic())
             info = battery_level(pad.event)
+            if info:
+                self.bt_battery.pop(path, None)
+            else:
+                info = self.bt_battery.get(path)
+                if ask:
+                    self._ask_bluez(path, pad)
             self.battery[path] = info
             if battery_is_low(info):
                 if path not in self.battery_low:
@@ -3237,18 +3362,71 @@ class Main(QMainWindow):
             if path not in self.pads:
                 del self.battery[path]
         self._update_batt_label()
+        self._update_title()
         if self.current and hasattr(self, "info_labels"):       # pestaña Información al día
-            self.info_labels["Batería"].setText(battery_text(self.battery.get(self.current.path)))
+            self.info_labels["Batería"].setText(self._battery_info_text(self.current))
         self._update_tray()
 
+    def _ask_bluez(self, path, pad):
+        """Sin esperar la respuesta: el mando virtual no puede frenarse por esto."""
+        if pad.bus != e.BUS_BLUETOOTH or not is_bt_address(pad.uniq) or path in self._bt_asking \
+                or not shutil.which(BLUEZ_COMMAND[0]):
+            return
+        proc = QProcess(self)
+        proc.setStandardErrorFile(QProcess.nullDevice())
+        self._bt_asking[path] = proc
+
+        def done(*_args):
+            if self._bt_asking.get(path) is not proc:
+                return
+            del self._bt_asking[path]
+            out = bytes(proc.readAllStandardOutput()).decode(errors="replace")
+            proc.deleteLater()
+            if self.quitting or self.pads.get(path) is not pad:      # se desconectó mientras tanto
+                return
+            info = parse_bluez_battery(out, pad.uniq)
+            if info != self.bt_battery.get(path):
+                if info:
+                    self.bt_battery[path] = info
+                else:
+                    self.bt_battery.pop(path, None)
+                self._refresh_battery(ask=False)
+        proc.finished.connect(done)
+        proc.errorOccurred.connect(done)
+        proc.start(BLUEZ_COMMAND[0], BLUEZ_COMMAND[1:])
+
+    def _stop_asking(self):
+        """Al salir con una consulta a medias: se corta, sin esperar la respuesta."""
+        asking, self._bt_asking = self._bt_asking, {}
+        for proc in asking.values():
+            proc.blockSignals(True)
+            proc.kill()
+            proc.waitForFinished(500)
+
+    def _battery_info_text(self, pad):
+        """Pestaña Información: la batería o, si no se sabe, por qué y qué se puede hacer."""
+        info = self.battery.get(pad.path)
+        return battery_text(info) if info else \
+            battery_text(None) + ".\n" + battery_why_missing(pad.name, pad.driver, pad.bus)
+
     def _update_batt_label(self):
-        pad = self.current
+        pad = self.current if self.current and self.current.path in self.pads else None    # al desconectarlo
         info = self.battery.get(pad.path) if pad else None
-        if not info or info["percent"] is None:
+        if not pad:
             self.lbl_batt.hide()
+            return
+        if not info or info["percent"] is None:
+            # Que no quede la duda de si LoroPad falla: se dice que no hay dato, y por qué
+            why = battery_text(info) if info else battery_why_missing(pad.name, pad.driver, pad.bus)
+            self.lbl_batt.setText(battery_icon(None) + " ?")
+            self.lbl_batt.setToolTip(T("Batería del mando: {x}", x=battery_text(info)) + ("\n" + why if not info else ""))
+            self.lbl_batt.setAccessibleName(T("Batería del mando: {x}", x=battery_text(info)))
+            self.lbl_batt.setStyleSheet("")
+            self.lbl_batt.show()
             return
         self.lbl_batt.setText(f"{battery_icon(info)} " + ("≈" if info["approx"] else "") + f"{info['percent']} %")
         self.lbl_batt.setToolTip(T("Batería del mando: {x}", x=battery_text(info)))
+        self.lbl_batt.setAccessibleName(T("Batería del mando: {x}", x=battery_text(info)))
         self.lbl_batt.setStyleSheet("color:#da4453;font-weight:bold;" if battery_is_low(info) else "")
         self.lbl_batt.show()
 
@@ -3257,6 +3435,7 @@ class Main(QMainWindow):
         for name in ("watch_timer", "update_timer"):
             if getattr(self, name, None):
                 getattr(self, name).stop()
+        self._stop_asking()
         try:
             self._end_profile()
         except Exception as ex:
@@ -3437,12 +3616,24 @@ class Main(QMainWindow):
         self.chk_notify.setChecked(self.settings.value("notify", "true") == "true")
         self.chk_notify.toggled.connect(lambda on: self.settings.setValue("notify", "true" if on else "false"))
         self.chk_traybatt = QCheckBox(T("Mostrar la batería del mando en el ícono junto al reloj"))
-        self.chk_traybatt.setToolTip(T("Una barrita debajo del ícono: verde, amarilla o roja según la carga. "
+        self.chk_traybatt.setToolTip(T("Se ve también con la ventana minimizada o cerrada. "
                                        "Solo aparece si el mando informa su batería."))
         self.chk_traybatt.setChecked(self.settings.value("tray_battery", "true") == "true")
         self.chk_traybatt.toggled.connect(self._tray_battery_changed)
         for c in (self.chk_bg, self.chk_autostart, self.chk_notify, self.chk_traybatt):
             gv.addWidget(c)
+        self.cb_traybatt = QComboBox()
+        self.cb_traybatt.addItem(T("El porcentaje en número (rojo con poca carga, azul cargando)"), "number")
+        self.cb_traybatt.addItem(T("Una barrita (verde, amarilla o roja; azul cargando)"), "bar")
+        self.cb_traybatt.setCurrentIndex(
+            max(0, self.cb_traybatt.findData(self.settings.value("tray_battery_style", "number"))))
+        self.cb_traybatt.currentIndexChanged.connect(self._tray_battery_style_changed)
+        self.cb_traybatt.setEnabled(self.chk_traybatt.isChecked())
+        tb = QHBoxLayout()
+        tb.setContentsMargins(24, 0, 0, 0)
+        tb.addWidget(self.cb_traybatt)
+        tb.addStretch(1)
+        gv.addLayout(tb)
         self.cb_trayicon = QComboBox()
         self.cb_trayicon.addItem(T("Monocromo (como los demás íconos de la bandeja)"), "mono")
         self.cb_trayicon.addItem(T("Monocromo claro (para panel oscuro)"), "mono-light")
@@ -3564,6 +3755,11 @@ class Main(QMainWindow):
 
     def _tray_battery_changed(self, on):
         self.settings.setValue("tray_battery", "true" if on else "false")
+        self.cb_traybatt.setEnabled(on)
+        self._set_tray_icon(force=True)
+
+    def _tray_battery_style_changed(self):
+        self.settings.setValue("tray_battery_style", self.cb_traybatt.currentData())
         self._set_tray_icon(force=True)
 
     def _theme_changed(self):
@@ -3940,7 +4136,7 @@ class Main(QMainWindow):
 
     def _ui_wanted(self):
         """¿Alguien está mirando lo que dibuja _tick? (la pestaña Prueba, o el conteo de la calibración)"""
-        if not self.isVisible() or self.isMinimized():
+        if not self._on_screen():
             return False
         current = self.tabs.currentWidget()
         calib_tab = self.need_pad[1]                     # Calibración
@@ -3956,7 +4152,21 @@ class Main(QMainWindow):
         elif self.ui_timer.isActive():
             self.ui_timer.stop()
 
+    def _on_screen(self):
+        """¿Se ve la ventana? En Wayland nadie avisa que está minimizada (isMinimized() dice que no), pero sí que
+        dejó de verse."""
+        return self.isVisible() and not self.isMinimized() and not self._unseen
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Expose and obj is self.windowHandle():      # dejó de verse, o volvió
+            self._unseen = not obj.isExposed()
+            self._sync_ui_timer()
+        return super().eventFilter(obj, ev)
+
     def showEvent(self, ev):
+        self._unseen = False
+        if self.windowHandle():
+            self.windowHandle().installEventFilter(self)
         super().showEvent(ev)
         self._sync_ui_timer()
 
@@ -4651,12 +4861,15 @@ class Main(QMainWindow):
         w = QWidget()
         self.info_form = QFormLayout(w)
         self.info_form.setLabelAlignment(Qt.AlignRight)
+        # Con el estilo de KDE, si no, la columna queda angosta y los textos largos se cortan
+        self.info_form.setFieldGrowthPolicy(QFormLayout.AllNonFixedFieldsGrow)
         self.info_labels = {}
         for key in ("Nombre", "Tipo detectado", "Fabricante", "VID:PID", "Conexión", "Driver",
                     "Nodo evdev", "Nodo joystick", "Botones", T("Ejes"), "Vibración", "Batería",
                     "Calibración guardada"):
             lbl = QLabel()
             lbl.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            lbl.setWordWrap(key == "Batería")
             self.info_labels[key] = lbl
             if key == "Nombre":
                 row = QHBoxLayout()
@@ -4669,6 +4882,7 @@ class Main(QMainWindow):
                 self.info_form.addRow(f"<b>{T(key)}:</b>", row)
                 continue
             self.info_form.addRow(f"<b>{T(key)}:</b>", lbl)
+        self.info_tab = w
         self.tabs.addTab(w, T("Información"))
 
     def _fill_info_tab(self):
@@ -4691,7 +4905,7 @@ class Main(QMainWindow):
             "Botones": str(len(pad.keys)),
             T("Ejes"): str(len(pad.absinfo)),
             "Vibración": T("Sí") if pad.can_rumble else T("No"),
-            "Batería": battery_info(pad.event),
+            "Batería": self._battery_info_text(pad),
             "Calibración guardada": T("Sí") if pad.key_id in self.calib else T("No"),
         }
         for k, v in vals.items():
@@ -4885,7 +5099,24 @@ def tray_icon(kind="mono"):
     return icon
 
 
+_HAS_EMOJI = []
+
+
+def has_emoji():
+    """¿Hay alguna tipografía con el dibujo de la batería? Si no, saldría un cuadradito vacío."""
+    if not _HAS_EMOJI:
+        layout = QTextLayout("🔋", QApplication.font())
+        layout.beginLayout()
+        layout.createLine()
+        layout.endLayout()
+        glyphs = [g for run in layout.glyphRuns() for g in run.glyphIndexes()]
+        _HAS_EMOJI.append(bool(glyphs) and 0 not in glyphs)
+    return _HAS_EMOJI[0]
+
+
 def battery_icon(info):
+    if not has_emoji():
+        return T("Batería")
     if info and battery_is_low(info):
         return "🪫"
     return "🔌" if info and info["status"] == "Charging" else "🔋"
@@ -4919,6 +5150,50 @@ def battery_overlay(icon, percent, charging=False):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#3daee9") if charging else battery_color(pct))
         p.drawRoundedRect(inner, h / 4, h / 4)
+        p.end()
+        out.addPixmap(pm)
+    return out
+
+
+def battery_number(icon, kind, info):
+    """Ícono con el porcentaje escrito debajo: rojo con poca carga, azul cargando."""
+    dark_panel = kind == "mono-light" or (kind != "mono-dark" and panel_is_dark())
+    if battery_is_low(info):
+        color = QColor("#ff6b78" if dark_panel else "#c0293a")
+    elif info["status"] == "Charging":
+        color = QColor("#5cc4f5" if dark_panel else "#1a6fa8")
+    else:
+        color = QColor("#f2f2f2" if dark_panel else "#232629")
+    font = QFont(QApplication.font())
+    font.setBold(True)
+    font.setPixelSize(100)
+    text, digit = QPainterPath(), QPainterPath()
+    text.addText(0, 0, font, battery_short(info))
+    digit.addText(0, 0, font, "0")
+    box, ref = text.boundingRect(), digit.boundingRect()
+    out = QIcon()
+    if box.isEmpty() or ref.isEmpty():                 # sin tipografías: al menos, la barrita
+        return battery_overlay(icon, info["percent"], info["status"] == "Charging")
+    src = icon.pixmap(64, 64)
+    side = src.width()
+    # La silueta del mando ocupa la mitad del medio; el ícono a color, todo el cuadrado
+    mono = kind in ("mono", "mono-light", "mono-dark")
+    crop = QRectF(0, side * 6.5 / 24, side, side / 2) if mono else QRectF(0, 0, side, src.height())
+    for size in (16, 22, 24, 32, 48, 64):
+        pm = QPixmap(size, size)
+        pm.fill(Qt.transparent)
+        p = QPainter(pm)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+        top = size * 0.5 - 1
+        if side:
+            k = min(size / crop.width(), top / crop.height())
+            w, h = crop.width() * k, crop.height() * k
+            p.drawPixmap(QRectF((size - w) / 2, (top - h) / 2, w, h), src, crop)
+        k = min(size * 0.5 / ref.height(), (size - 0.5) / box.width())
+        p.translate(size / 2, size - 0.5)
+        p.scale(k, k)
+        p.translate(-box.center().x(), -ref.bottom())
+        p.fillPath(text, color)
         p.end()
         out.addPixmap(pm)
     return out

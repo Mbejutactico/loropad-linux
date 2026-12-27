@@ -10,6 +10,9 @@
 | Prueba de resistencia: 1,5 millones de reportes del mando con el mando virtual activo | 0 errores, sin crecimiento de memoria | Simulación (0.2.5) |
 | CPU de LoroPad con un mando a 250 Hz, ventana **oculta** (jugando con LoroPad junto al reloj) | 0.3.0: ≈ 6,5 % de un núcleo · **0.3.1: ≈ 0 %** (no dibuja) | Simulación (0.3.1) |
 | Ídem, ventana abierta en **Prueba** (dibujando 60 veces por segundo) | 0.3.0: ≈ 7 % · **0.3.1: ≈ 1,3 %** | Ídem |
+| Ícono vacío en la barra de tareas de Plasma | Reproducido: pasa si el panel lee el ícono a medio copiar. El instalador de la **0.3.2** lo arregla con la app abierta | KDE Frameworks 6.24 (Plasma 6.6) y 6.30, KWin Wayland (0.3.2) |
+| Batería con la ventana minimizada o cerrada | Se ve en el ícono junto al reloj y en el título; un clic en el ícono abre la ventana minimizada, y minimizada no dibuja | Plasma con KDE Frameworks 6.30, KWin Wayland, mando de mentira (0.3.2) |
+| Batería informada solo a BlueZ | Se lee bien con `busctl` real y un BlueZ de mentira (0.3.2). Falta probarlo con un mando real | Simulación (0.3.2) |
 
 La memoria es la típica de una app con PySide6 / Qt 6: casi todo son las bibliotecas de Qt.
 
