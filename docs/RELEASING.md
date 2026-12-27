@@ -16,6 +16,10 @@ El flujo comprueba que la etiqueta apunte a un commit de `master` y que coincida
 
 Si un release falla: corregir en `master`, borrar la etiqueta (`git tag -d v0.3.1 && git push origin :refs/tags/v0.3.1`) y volver a crearla.
 
+## Regla: el orden de los botones se respeta
+
+Una actualización no puede cambiar la posición de los botones de un mando que ya andaba bien, ni perder lo que eligió el usuario (*Estilo*, *Nombres*, *Asignar botones*). La tabla `BOTONES` de `tests/test_perfiles.py` tiene la posición de cada botón en cada tipo de mando conocido: si un cambio la rompe, el CI queda en rojo y no se publica. Al agregar soporte para un mando nuevo, se agrega su fila.
+
 ## Publicar en AUR
 
 El release trae un `PKGBUILD` listo (versión y SHA-256 completados). El CI ya lo prueba en cada cambio: arma el paquete con `makepkg` en Arch, lo instala y lo abre.

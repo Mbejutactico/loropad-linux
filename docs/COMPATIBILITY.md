@@ -14,8 +14,10 @@ La lista de mandos probados está en el [README](../README.md#-mandos-probados--
 **GuliKit (KingKong 2 Pro, etc.).**
 - En modo PC/Xbox envían cada botón según su letra; la distribución física es tipo Nintendo (X arriba, Y izquierda, A derecha, B abajo). LoroPad usa el dibujo tipo Nintendo con los nombres *A B X Y + L, R, ZL, ZR*, cada letra en su lugar.
 - El KingKong 2 Pro por Bluetooth se anuncia como **«GuliKit Controller XW»** con VID:PID de Microsoft (`045E:02E0`). El sistema no informa ningún otro dato del modelo, así que se puede renombrar en *Información → Cambiar nombre…* (se guarda por MAC). (#2)
+- El KingKong 2 Pro viene con los botones como en Nintendo, y también se vende con repuestos para ponerlos como en Xbox. El mando no dice cómo está: LoroPad lo pregunta una vez (*¿Dónde está la A?*) y lo recuerda para ese mando, en modo Xbox y en modo Switch.
+- Por cable o con receptor, el GuliKit se presenta como «Microsoft X-Box 360 pad» y se dibuja como un Xbox. Si no coincide, se elige en *Estilo*.
 - Calibración interna: mantener **L + R + A + ←** 2 segundos hasta que vibre.
-- **Batería:** en modo Xbox no se puede leer. Por cable, el driver `xpad` no la lee. Por Bluetooth (con `xpadneo`), el KingKong 2 Pro dice que tiene batería, pero no manda el reporte con la carga, ni solo ni cuando se le pide, y tampoco se la informa a BlueZ. En modo Switch (`hid-nintendo`) puede informar un nivel aproximado, pero ahí los gatillos son botones, sin recorrido. (Modo Switch: sin probar en un mando real.)
+- **Batería:** en modo Xbox no se puede leer. Por cable, el driver `xpad` no la lee. Por Bluetooth (con `xpadneo`), el KingKong 2 Pro dice que tiene batería, pero no manda el reporte con la carga, ni solo ni cuando se le pide, y tampoco se la informa a BlueZ. En modo Switch (`hid-nintendo`, por Bluetooth, se presenta como «Pro Controller») informa un nivel aproximado, de cinco escalones: comprobado con un KingKong 2 Pro. Ahí los gatillos son botones, sin recorrido.
 
 **Mandos Nintendo con `hid-nintendo`** (Pro Controller, Joy-Con). El kernel ya los ordena por posición; los nombres por defecto son los de Nintendo (B abajo, A a la derecha).
 

@@ -1774,3 +1774,164 @@ def test_icono_sin_lector_de_svg(win, monkeypatch):
 def test_el_paquete_de_arch_pide_el_lector_de_svg():
     with open(os.path.join(ROOT, "packaging", "aur", "PKGBUILD.in"), encoding="utf-8") as f:
         assert "'qt6-svg'" in f.read()
+
+
+# ---------------------------------------------------------------- posición de los botones, por mando (0.3.3)
+def _gulikit(win, monkeypatch, n=7, uniq=MAC):
+    monkeypatch.setattr(loropad, "sys_driver", lambda ev: "xpadneo")
+    orig = FakeDev.__init__
+
+    def con_mac(self, path, **kw):
+        orig(self, path, **kw)
+        self.uniq = uniq if path.endswith(f"event{n}") else ""
+    monkeypatch.setattr(FakeDev, "__init__", con_mac)
+    return conectar(win, n, name="GuliKit Controller XW", vid=0x045E, pid=0x028E)
+
+
+def _posiciones(win):
+    """{posición en el dibujo: letra} de los botones frontales."""
+    lab, pos = loropad.LABELS[win.names()], loropad.face_positions(win.names(), win.family())
+    return {pos[r]: lab[r] for r in ("south", "east", "west", "north")}
+
+
+NINTENDO = {"north": "X", "west": "Y", "east": "A", "south": "B"}
+XBOX = {"north": "Y", "west": "X", "east": "B", "south": "A"}
+
+
+def test_gulikit_pregunta_donde_esta_la_a(win, monkeypatch):
+    pad = _gulikit(win, monkeypatch)
+    assert not win.face_note.isHidden() and _posiciones(win) == NINTENDO   # sin contestar, como viene de fábrica
+    win.btn_a_down.click()
+    assert win.face_note.isHidden() and _posiciones(win) == XBOX
+    assert win.names() == "lr" and win.settings.value(pad.style_key) == "xbox"      # los gatillos siguen siendo ZL y ZR
+    desconectar(win, pad)
+    _gulikit(win, monkeypatch)                                             # al volver a conectarlo, lo recuerda
+    assert win.cb_family.currentData() == "xbox" and _posiciones(win) == XBOX and win.face_note.isHidden()
+    win.cb_family.setCurrentIndex(win.cb_family.findData("auto"))          # Automático: vuelve a preguntar
+    assert not win.face_note.isHidden() and win.settings.value(pad.style_key) is None
+    win.btn_a_right.click()
+    assert _posiciones(win) == NINTENDO and win.face_note.isHidden()
+
+
+def test_el_estilo_es_de_cada_mando(win, monkeypatch):
+    _gulikit(win, monkeypatch)
+    win.btn_a_down.click()
+    otro = conectar(win, 8, name="DualSense Wireless Controller", vid=0x054C, pid=0x0CE6)
+    otro_estilo = win.cb_family.currentData()
+    assert win.current is otro and otro_estilo == "auto" and win.face_note.isHidden()
+    win.cb_pad.setCurrentIndex(0)
+    assert win.cb_family.currentData() == "xbox"
+
+
+def test_solo_se_pregunta_a_los_gulikit(win, monkeypatch):
+    conectar(win)
+    assert win.face_note.isHidden()
+    monkeypatch.setattr(loropad, "sys_driver", lambda ev: "nintendo")
+    conectar(win, 8, name="Pro Controller", vid=0x057E, pid=0x2009)        # el de Nintendo: ya se sabe cómo es
+    assert win.face_note.isHidden()
+
+
+def test_gulikit_en_modo_switch_con_la_a_abajo(win, monkeypatch):
+    """El caso real: un KingKong 2 Pro con la A abajo. En modo Switch se llama «Pro Controller», y al apretar la A
+    se encendía el botón de abajo, pero con la letra B."""
+    pad = _gulikit(win, monkeypatch, uniq=MAC.lower())                     # primero en modo Xbox: contesta «abajo»
+    win.btn_a_down.click()
+    desconectar(win, pad)
+    monkeypatch.setattr(loropad, "sys_driver", lambda ev: "nintendo")      # y después en modo Switch: se acuerda
+    orig = FakeDev.__init__
+
+    def con_mac(self, path, **kw):
+        orig(self, path, **kw)
+        self.uniq = MAC
+    monkeypatch.setattr(FakeDev, "__init__", con_mac)
+    pad = conectar(win, 7, name="Pro Controller", vid=0x057E, pid=0x2009)
+    assert win.face_note.isHidden() and win.names() == "lr" and _posiciones(win) == XBOX
+    pad.pressed = {e.BTN_SOUTH}                                            # el botón de abajo
+    encendido = [r for r in ("south", "east", "west", "north") if win.view._pressed(r)]
+    assert [loropad.LABELS[win.names()][r] for r in encendido] == ["A"]
+    win.cb_family.setCurrentIndex(win.cb_family.findData("auto"))
+    assert not win.face_note.isHidden() and _posiciones(win) == NINTENDO   # sin contestar: como viene, y pregunta
+    win.btn_a_down.click()
+    assert _posiciones(win) == XBOX
+
+
+def test_100_aproximado_se_lee_en_el_icono():
+    assert [loropad.battery_short(_nivel(p, True)) for p in (5, 55, 100)] == ["≈5", "≈55", "100"]
+    assert loropad.battery_text(_nivel(100, True, "")) == "≈ 100 %"        # en los textos se aclara igual
+
+
+def test_estilo_guardado_que_ya_no_existe(win, monkeypatch):
+    pad = _gulikit(win, monkeypatch)
+    win.settings.setValue(pad.style_key, "cualquiera")
+    win._load_style()
+    assert win.cb_family.currentData() == "auto"
+
+
+def test_la_posicion_no_cambia_lo_que_recibe_el_juego(win, monkeypatch):
+    pad = _gulikit(win, monkeypatch)
+    antes = loropad.default_mapping(pad)
+    win.btn_a_down.click()
+    assert loropad.default_mapping(pad) == antes and antes["south"] == e.BTN_SOUTH
+
+
+# ---------------------------------------------------------------- el orden de los botones no se toca
+# REGLA DEL PROYECTO: una actualización no puede cambiar la posición de los botones de un mando que ya andaba bien.
+# Si una de estas pruebas falla, lo que está mal es el cambio, no la tabla. Solo se toca una fila si un mando real
+# demuestra que estaba equivocada, y se cuenta en las notas de la versión.
+_ORDEN = list(range(304, 319))                                             # A B C X Y Z… (formato de Android)
+_XBOX = [304, 305, 307, 308, 310, 311, 314, 315, 316, 317, 318]
+_BT = list(range(304, 314)) + [e.KEY_MENU]
+_EJES = [e.ABS_X, e.ABS_Y, e.ABS_Z, e.ABS_RX, e.ABS_RY, e.ABS_RZ, e.ABS_HAT0X, e.ABS_HAT0Y]
+_EJES_ANDROID = [e.ABS_X, e.ABS_Y, e.ABS_Z, e.ABS_RZ, e.ABS_GAS, e.ABS_BRAKE, e.ABS_HAT0X, e.ABS_HAT0Y]
+_EJES_SWITCH = [e.ABS_X, e.ABS_Y, e.ABS_RX, e.ABS_RY, e.ABS_HAT0X, e.ABS_HAT0Y]
+BOTONES = [  # mando, nombre, VID, PID, driver, botones, ejes, {posición: (letra, código)} abajo, derecha, izquierda, arriba
+    ("Xbox por cable", "Microsoft X-Box 360 pad", 0x045E, 0x028E, "xpad", _XBOX, _EJES,
+     ("A", 304), ("B", 305), ("X", 307), ("Y", 308)),
+    ("Xbox por Bluetooth con xpadneo", "Xbox Wireless Controller", 0x045E, 0x0B13, "xpadneo", _XBOX, _EJES,
+     ("A", 304), ("B", 305), ("X", 307), ("Y", 308)),
+    ("Xbox por Bluetooth sin xpadneo", "Xbox Wireless Controller", 0x045E, 0x0B13, "microsoft", _ORDEN, _EJES_ANDROID,
+     ("A", 304), ("B", 305), ("X", 307), ("Y", 308)),
+    ("8BitDo por cable", "8BitDo Ultimate 2C Wired Controller", 0x2DC8, 0x3106, "xpad", _XBOX, _EJES,
+     ("A", 304), ("B", 305), ("X", 307), ("Y", 308)),
+    ("8BitDo en modo D-input", "8BitDo Ultimate 2C", 0x2DC8, 0x301D, "hid-generic", _ORDEN, _EJES_ANDROID,
+     ("A", 304), ("B", 305), ("X", 307), ("Y", 308)),
+    ("GameSir con receptor", "Zikway HID gamepad", 0x3537, 0x1041, "hid-generic", _ORDEN, _EJES_ANDROID,
+     ("A", 304), ("B", 305), ("X", 307), ("Y", 308)),
+    ("GuliKit por Bluetooth con xpadneo", "GuliKit Controller XW", 0x045E, 0x028E, "xpadneo", _XBOX, _EJES,
+     ("B", 305), ("A", 304), ("Y", 308), ("X", 307)),
+    ("GuliKit por Bluetooth sin xpadneo", "GuliKit Controller XW", 0x045E, 0x02E0, "microsoft", _BT, _EJES,
+     ("B", 305), ("A", 304), ("Y", 307), ("X", 306)),
+    ("DualSense", "DualSense Wireless Controller", 0x054C, 0x0CE6, "playstation", _XBOX + [312, 313], _EJES,
+     ("✕", 304), ("○", 305), ("□", 308), ("△", 307)),
+    ("Switch Pro", "Nintendo Switch Pro Controller", 0x057E, 0x2009, "nintendo", _XBOX + [312, 313], _EJES_SWITCH,
+     ("B", 304), ("A", 305), ("Y", 308), ("X", 307)),
+    ("genérico", "USB Gamepad", 0x0079, 0x0011, "hid-generic", _XBOX, _EJES,
+     ("1", 304), ("2", 305), ("3", 308), ("4", 307)),
+]
+
+
+@pytest.mark.parametrize("fila", BOTONES, ids=[f[0] for f in BOTONES])
+def test_el_orden_de_los_botones_no_cambia(win, monkeypatch, fila):
+    _que, nombre, vid, pid, driver, botones, ejes, *esperado = fila
+    monkeypatch.setattr(loropad, "sys_driver", lambda ev: driver)
+    monkeypatch.setattr(FakeDev, "capabilities", lambda self, absinfo=False: {
+        e.EV_KEY: botones, e.EV_ABS: [(c, STICK) for c in ejes] if absinfo else ejes})
+    monkeypatch.setattr(FakeDev, "absinfo", lambda self, code: STICK)
+    pad = conectar(win, name=nombre, vid=vid, pid=pid)
+    letras, donde = loropad.LABELS[win.names()], loropad.face_positions(win.names(), win.family())
+    rol = {sitio: r for r, sitio in donde.items()}
+    visto = [(letras[rol[s]], pad.role_codes[rol[s]]) for s in ("south", "east", "west", "north")]
+    assert visto == esperado
+
+
+def test_se_respeta_lo_que_eligio_el_usuario_en_versiones_anteriores(win, monkeypatch):
+    """Las claves con las que se guardan el estilo, los nombres y la asignación no pueden cambiar de una versión a otra."""
+    pad = _gulikit(win, monkeypatch)
+    assert (pad.style_key, pad.alias_key, pad.key_id) == (f"style/{MAC}", f"alias/{MAC}", "045E:028E")
+    win.settings.setValue(f"style/{MAC}", "xbox")
+    win.settings.setValue("names/045E:028E", "xbox")
+    win._load_style()
+    win._load_names()
+    assert (win.family(), win.names()) == ("xbox", "xbox")
+    pad.apply_mapping({"south": 305, "east": 304})                         # Asignar botones manda siempre
+    assert (pad.role_codes["south"], pad.role_codes["east"]) == (305, 304)
